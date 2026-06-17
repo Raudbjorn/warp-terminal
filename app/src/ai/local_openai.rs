@@ -24,7 +24,7 @@ use crate::{
 #[derive(Clone)]
 pub(crate) struct LocalOpenAIClient {
     config: Arc<RwLock<LocalOpenAISettingsSnapshot>>,
-    opencode_pool: Arc<tokio::sync::Mutex<OpenCodeSidecarPool>>,
+    opencode_pool: OpenCodeSidecarPool,
     /// Per-client override for the working directory the OpenCode
     /// sidecar pool keys on. `None` means "use the process CWD at
     /// request time". A future refactor can wire this through to a
@@ -250,7 +250,7 @@ impl LocalOpenAIClient {
     pub(crate) fn new(config: LocalOpenAISettingsSnapshot) -> Self {
         Self {
             config: Arc::new(RwLock::new(config)),
-            opencode_pool: Arc::new(tokio::sync::Mutex::new(OpenCodeSidecarPool::new())),
+            opencode_pool: OpenCodeSidecarPool::new(),
             opencode_working_dir: Arc::new(RwLock::new(None)),
             reasoning_cache: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -260,15 +260,19 @@ impl LocalOpenAIClient {
         let provider_kind = config.provider_kind;
         *self.config.write() = config;
         // Provider switched away from OpenCode: drop cached sidecars
-        // so we do not leak a child that no caller will use.
-        // The clear is queued as a `tokio::task` because
-        // `tokio::sync::Mutex` requires an async context to lock.
+        // so we do not leak a child that no caller will use. The
+        // pool's internal `tokio::sync::Mutex` lets us clear without
+        // holding an outer lock — we spawn the await to keep this
+        // setter sync (it is called from settings-event handlers).
         if provider_kind != LocalProviderKind::OpenCode {
             let pool = self.opencode_pool.clone();
             // The spawned future is fire-and-forget; the `let _ =`
-            // suppresses the `must_use` warning.
+            // suppresses the `must_use` warning. We deliberately do
+            // not block on it: any in-flight `get_or_spawn` call
+            // holds a clone of its sidecar handle, so the cleared
+            // entry will be dropped when that handle is released.
             let _ = tokio::spawn(async move {
-                let _ = pool.lock().await.clear();
+                pool.clear().await;
             });
         }
     }
@@ -465,15 +469,14 @@ impl LocalOpenAIClient {
                             "no working directory available for OpenCode sidecar".to_string(),
                         )
                     })?;
-                let sidecar = {
-                    let pool = self.opencode_pool.lock().await;
-                    pool.get_or_spawn(
+                let sidecar = self
+                    .opencode_pool
+                    .get_or_spawn(
                         &config.opencode_command,
                         &config.opencode_args,
                         &working_dir,
                     )
-                    .await?
-                };
+                    .await?;
                 // OpenCode ships an OpenAI-compatible /v1/chat/completions
                 // endpoint without an API key by default. We still pass
                 // the user-configured key through if one is set, since
@@ -663,8 +666,8 @@ impl LocalOpenAIClient {
                             "no working directory available for OpenCode sidecar".to_string(),
                         )
                     })?;
-                let pool = self.opencode_pool.lock().await;
-                let sidecar = pool
+                let sidecar = self
+                    .opencode_pool
                     .get_or_spawn(&config.opencode_command, &config.opencode_args, &working_dir)
                     .await?;
                 Ok((sidecar.base_url().to_string(), config.api_key.clone()))
