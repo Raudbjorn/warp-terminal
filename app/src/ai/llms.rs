@@ -1857,3 +1857,53 @@ fn get_cached_models(app: &mut AppContext) -> Option<ModelsByFeature> {
 #[cfg(test)]
 #[path = "llms_tests.rs"]
 mod tests;
+
+/// Constructs a `ModelsByFeature` from a local multi-agent config and discovered models.
+/// Returns `None` if no models were discovered.
+#[cfg(not(target_family = "wasm"))]
+pub fn models_by_feature_for_local_multi_agent(
+    _config: &LocalMultiAgentConfig,
+    discovered_models: &[String],
+) -> Option<ModelsByFeature> {
+    if discovered_models.is_empty() {
+        return None;
+    }
+    let choices: Vec<LLMInfo> = discovered_models
+        .iter()
+        .map(|name| LLMInfo {
+            display_name: name.clone(),
+            base_model_name: name.clone(),
+            id: name.clone().into(),
+            reasoning_level: None,
+            usage_metadata: LLMUsageMetadata {
+                request_multiplier: 1,
+                credit_multiplier: None,
+            },
+            description: None,
+            disable_reason: None,
+            vision_supported: false,
+            spec: None,
+            provider: LLMProvider::Unknown,
+            host_configs: HashMap::new(),
+            discount_percentage: None,
+            context_window: LLMContextWindow::default(),
+        })
+        .collect();
+
+    let agent_mode = AvailableLLMs {
+        default_id: discovered_models.first()?.clone().into(),
+        choices: choices.clone(),
+        preferred_codex_model_id: None,
+    };
+    let coding = AvailableLLMs {
+        default_id: discovered_models.first()?.clone().into(),
+        choices,
+        preferred_codex_model_id: None,
+    };
+    Some(ModelsByFeature {
+        agent_mode,
+        coding,
+        cli_agent: None,
+        computer_use: None,
+    })
+}

@@ -19,7 +19,8 @@ use remote_server::setup::{
 };
 use remote_server::ssh::{run_ssh_command, ssh_args};
 use remote_server::transport::{
-    BinaryCheckStatus, BinaryUpdateReason, Connection, Error, InstallOutcome, RemoteTransport,
+    BinaryCheckStatus, BinaryUpdateReason, Connection, ControlPath, Error, InstallOutcome,
+    RemoteTransport,
 };
 use warp_core::channel::ChannelState;
 use warpui::r#async::executor;

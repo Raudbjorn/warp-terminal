@@ -43,6 +43,7 @@ mod gpu_state;
 mod input_classifier;
 mod interval_timer;
 mod linear;
+#[cfg(feature = "i18n")]
 mod i18n;
 mod local_control;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -68,6 +69,9 @@ mod quit_warning;
 mod referral_theme_status;
 #[allow(dead_code)]
 mod remote_server;
+mod codex_app_server;
+mod local_multi_agent;
+mod opencode_server;
 mod resource_limits;
 mod reward_view;
 mod safe_triangle;
@@ -604,6 +608,7 @@ pub fn run() -> Result<()> {
     // chosen (or system) locale before font fallback / DirectWrite paths query it.
     // `override_locale` is None until settings expose a UI-language picker; for now
     // we always defer to the system locale requester.
+    #[cfg(feature = "i18n")]
     i18n::init(None);
 
     // Perform any necessary platform-specific initialization.

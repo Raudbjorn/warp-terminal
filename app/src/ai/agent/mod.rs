@@ -21,6 +21,12 @@ use std::time::Duration;
 // Re-export types that were moved to the ai crate.
 pub use ai::agent::action::*;
 pub use ai::agent::action_result::*;
+/// Result of a WaitForEvents action: either completed naturally or timed out.
+#[derive(Debug, Clone)]
+pub enum WaitForEventsResult {
+    Completed,
+    TimedOut,
+}
 use ai::agent::orchestration_config::{OrchestrationConfig, OrchestrationConfigStatus};
 pub use ai::agent::{AIAgentCitation, FileLocations};
 use ai::skills::ParsedSkill;
