@@ -1,7 +1,5 @@
 use std::time::{Duration, SystemTime};
 
-use warp_multi_agent_api as api;
-
 /// Refresh the access token this long before its hard expiry
 pub const GEAP_REFRESH_LEAD_TIME: Duration = Duration::from_secs(5 * 60);
 
@@ -44,13 +42,12 @@ impl GeapCredentials {
     }
 }
 
-impl From<GeapCredentials> for api::request::settings::api_keys::GoogleCloudCredentials {
-    fn from(credentials: GeapCredentials) -> Self {
-        Self {
-            access_token: credentials.access_token,
-        }
-    }
-}
+// NOTE: the upstream proto-apis `ApiKeys` message does not yet expose a GCP
+// `GoogleCloudCredentials` field (see TODO in `multi_agent/v1/request.proto`),
+// so a `From<GeapCredentials> for api::request::settings::api_keys::GoogleCloudCredentials`
+// impl is not possible against the pinned proto-apis revision. Re-introduce it
+// when the proto field lands; until then GEAP credentials are kept in memory
+// only, which is enough for the WIF mint / refresh lifecycle.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GeapFederation {

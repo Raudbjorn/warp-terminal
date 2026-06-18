@@ -1,13 +1,14 @@
 pub mod agent;
 pub mod api_keys;
 pub mod aws_credentials;
-pub mod llm_id;
-
-pub use llm_id::LLMId;
 pub mod diff_validation;
 pub mod document;
+pub mod geap_credentials;
 pub mod gfm_table;
+pub mod grok_subscription;
 pub mod index;
+pub mod llm_id;
+pub use llm_id::LLMId;
 pub mod paths;
 pub mod project_context;
 pub mod skills;

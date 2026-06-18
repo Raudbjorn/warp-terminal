@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 use warp_multi_agent_api as api;
+use warpui_core::{Entity, ModelContext, SingletonEntity};
 use warpui_extras::secure_storage::{self, AppContextExt};
 use warp_core::channel::ChannelState;
 
@@ -11,13 +13,41 @@ pub use crate::aws_credentials::{AwsCredentials, AwsCredentialsState};
 pub use crate::geap_credentials::GeapCredentialsState;
 const SECURE_STORAGE_KEY: &str = "AiApiKeys";
 pub const DEFAULT_PROFILE_INFERENCE_KEY: &str = "default";
-
+const GROK_OAUTH_TOKENS_KEY: &str = "GrokOAuthTokens";
 /// Emitted when user-provided API keys are updated in-memory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiKeyManagerEvent {
     KeysUpdated,
 }
 
+/// OAuth tokens for a connected xAI / Grok subscription.
+///
+/// Persisted under `GROK_OAUTH_TOKENS` in the same secure-storage payload as
+/// [`ApiKeys`] (one read per app start). The refresh lifecycle lives in
+/// `crate::grok_subscription`; this struct is just the storage shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrokTokens {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires_at: Option<SystemTime>,
+    pub connected_at: Option<SystemTime>,
+}
+
+impl GrokTokens {
+    /// `true` if [`access_token`](Self::access_token) is empty or has no
+    /// expiry metadata (we never know when to refresh without `expires_at`).
+    pub fn is_empty(&self) -> bool {
+        self.access_token.trim().is_empty() || self.expires_at.is_none()
+    }
+
+    /// `true` when the token is past expiry, or within `lead_time` of it.
+    pub fn needs_refresh(&self, lead_time: std::time::Duration) -> bool {
+        match self.expires_at {
+            Some(expires_at) => expires_at <= SystemTime::now() + lead_time,
+            None => false,
+        }
+    }
+}
 /// User-provided API keys for AI providers.
 ///
 /// These are used for "Bring Your Own API Key" functionality, allowing
@@ -256,6 +286,22 @@ pub struct ApiKeyManager {
     keys: ApiKeys,
     pub(crate) aws_credentials_state: AwsCredentialsState,
     aws_credentials_refresh_strategy: AwsCredentialsRefreshStrategy,
+    geap_credentials_state: GeapCredentialsState,
+    /// xAI / Grok subscription OAuth tokens, if a subscription is connected.
+    /// Refresh lifecycle lives in `crate::grok_subscription`.
+    /// xAI / Grok subscription OAuth tokens, if a subscription is connected.
+    /// Refresh lifecycle lives in `crate::grok_subscription`.
+    grok_tokens: Option<GrokTokens>,
+    /// BYO API key policy as of the last app-layer update. Background
+    /// refresh is gated on this so a disabled BYO key setting doesn't keep
+    /// tokens fresh for requests that will never be sent.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) grok_refresh_allowed: bool,
+    /// `true` while a background Grok token refresh is mid-flight. Guards
+    /// against the proactive timer and the request-time safety net issuing
+    /// overlapping refreshes.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) grok_refresh_in_flight: bool,
     secure_storage_write_version: u64,
 }
 
@@ -775,6 +821,87 @@ impl ApiKeyManager {
         strategy: AwsCredentialsRefreshStrategy,
     ) {
         self.aws_credentials_refresh_strategy = strategy;
+    }
+
+    /// GEAP (Google Enterprise Application Provider) credential state.
+    /// The bridge updates this on WIF mint / refresh lifecycle; the request
+    /// pipeline reads it when building the auth chain for Google-hosted models.
+    pub fn geap_credentials_state(&self) -> &GeapCredentialsState {
+        &self.geap_credentials_state
+    }
+
+    pub fn set_geap_credentials_state(&mut self, state: GeapCredentialsState) {
+        self.geap_credentials_state = state;
+    }
+
+    /// Currently stored Grok subscription OAuth tokens, if a subscription is
+    /// connected. `None` for users who never went through the connect flow.
+    pub fn grok_tokens(&self) -> Option<&GrokTokens> {
+        self.grok_tokens.as_ref()
+    }
+
+    /// Replace the stored Grok tokens and persist (under a separate key from
+    /// `ApiKeys` so the two writes don't race). Caller is the Grok refresh
+    /// loop in `crate::grok_subscription`; the manager itself does not
+    /// refresh — only stores and persists.
+    pub fn set_grok_tokens(
+        &mut self,
+        tokens: Option<GrokTokens>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.grok_tokens = tokens;
+        self.write_grok_tokens_to_secure_storage(ctx);
+        ctx.emit(ApiKeyManagerEvent::KeysUpdated);
+    }
+
+    fn load_grok_tokens_from_secure_storage(ctx: &mut ModelContext<Self>) -> Option<GrokTokens> {
+        let json = match ctx.secure_storage().read_value(GROK_OAUTH_TOKENS_KEY) {
+            Ok(json) => json,
+            Err(secure_storage::Error::NotFound) => return None,
+            Err(e) => {
+                log::error!("Failed to read Grok OAuth tokens from secure storage: {e:#}");
+                return None;
+            }
+        };
+        match serde_json::from_str(&json) {
+            Ok(tokens) => Some(tokens),
+            Err(e) => {
+                log::error!("Failed to deserialize Grok OAuth tokens: {e:#}");
+                None
+            }
+        }
+    }
+
+    fn write_grok_tokens_to_secure_storage(&mut self, ctx: &mut ModelContext<Self>) {
+        // Persist `None` as the empty string so a disconnect can clear stored
+        // tokens. We never need to preserve the on-disk payload for `None`.
+        let value = match self.grok_tokens.as_ref() {
+            Some(tokens) => match serde_json::to_string(tokens) {
+                Ok(s) => s,
+                Err(e) => {
+                    log::error!("Failed to serialize Grok OAuth tokens: {e:#}");
+                    return;
+                }
+            },
+            None => String::new(),
+        };
+        ctx.spawn(async move { value }, move |_me, value, ctx| {
+            let result = if value.is_empty() {
+                ctx.secure_storage()
+                    .remove_value(GROK_OAUTH_TOKENS_KEY)
+                    .or_else(|e| match e {
+                        // Removing a missing key is a no-op success.
+                        secure_storage::Error::NotFound => Ok(()),
+                        other => Err(other),
+                    })
+            } else {
+                ctx.secure_storage()
+                    .write_value(GROK_OAUTH_TOKENS_KEY, &value)
+            };
+            if let Err(e) = result {
+                log::error!("Failed to persist Grok OAuth tokens: {e:#}");
+            }
+        });
     }
 
     /// Builds the `CustomModelProviders` registry that ships with every agent request.
