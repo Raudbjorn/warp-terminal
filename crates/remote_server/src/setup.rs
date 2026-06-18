@@ -762,6 +762,26 @@ pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
 /// the remote host's direct internet connection.
 pub const SCP_INSTALL_TIMEOUT: Duration = Duration::from_secs(240);
 
+/// Path to the bundled remote-server resources directory.
+pub fn remote_server_bundled_resources_dir() -> String {
+    format!(
+        "~/{}/{}",
+        BUNDLED_RESOURCES_DIR_NAME,
+        version_hash().unwrap_or_else(|| "unversioned".to_string())
+    )
+}
+
+/// Shell command to remove the remote server daemon and its data directory.
+pub fn remote_server_removal_command() -> String {
+    let daemon = remote_server_binary();
+    let socket = daemon_socket_name();
+    let pid = daemon_pid_name();
+    let daemon_data = remote_server_daemon_data_dir("*");
+    format!(
+        "pkill -f {daemon} 2>/dev/null; rm -rf ~/.{daemon_data} ~/.{socket} ~/.{pid}"
+    )
+}
+
 #[cfg(test)]
 #[path = "setup_tests.rs"]
 mod tests;

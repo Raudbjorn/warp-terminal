@@ -15,7 +15,8 @@ use remote_server::client::RemoteServerClient;
 use remote_server::manager::RemoteServerExitStatus;
 use remote_server::protocol::REMOTE_SERVER_PROTOCOL_VERSION;
 use remote_server::setup::{
-    parse_uname_output, remote_server_daemon_dir, PreinstallCheckResult, RemotePlatform,
+    parse_uname_output, remote_server_daemon_dir, InstallScriptOptions, PreinstallCheckResult,
+    RemotePlatform,
 };
 use remote_server::ssh::{run_ssh_command, ssh_args};
 use remote_server::transport::{
@@ -60,7 +61,10 @@ impl SshTransport {
         Self {
             socket_path,
             auth_context,
-            install_options,
+            install_options: InstallScriptOptions::new(
+                remote_server::setup::default_download_base_url(),
+                remote_server::setup::default_download_channel().into(),
+            ),
             allow_tagged_server_with_untagged_client: false,
         }
     }

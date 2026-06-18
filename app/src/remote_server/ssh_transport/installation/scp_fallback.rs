@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::Context as _;
 use futures::{AsyncWriteExt as _, TryStreamExt as _};
 use http_client::StatusCode;
-use remote_server::setup::RemotePlatform;
+use remote_server::setup::{InstallScriptOptions, RemotePlatform};
 use remote_server::transport::Error;
 
 const REMOTE_SERVER_TARBALL_CACHE_FILE_NAME: &str = "oz.tar.gz";
