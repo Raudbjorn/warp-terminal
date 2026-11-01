@@ -3416,7 +3416,12 @@ impl BillingAndUsagePageView {
                                 "Upgrade to the Build plan",
                                 upgrade_url,
                             )];
-                            if UserWorkspaces::as_ref(app).is_byo_api_key_enabled(app) {
+                            // The BYOK settings section is hidden for a team that forbids
+                            // member keys, so the link would lead nowhere.
+                            let team_scope = workspaces.team_context(&self.self_handle, app);
+                            if workspaces.is_byo_api_key_enabled(app)
+                                && workspaces.are_member_byo_keys_allowed(&team_scope)
+                            {
                                 fragments.push(FormattedTextFragment::plain_text(" or "));
                                 fragments.push(FormattedTextFragment::hyperlink_action(
                                     "bring your own key",
