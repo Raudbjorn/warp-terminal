@@ -10,7 +10,7 @@
 //! final `response.completed` payload, so providers that skip the incremental
 //! events still produce the same result.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
@@ -26,6 +26,10 @@ const MAX_FAILURE_EXCERPT_CHARS: usize = 200;
 
 /// Separates the paragraphs of a multi-part reasoning summary.
 const SUMMARY_PART_SEPARATOR: &str = "\n\n";
+
+/// Item key of streamed events that identify their item by neither id nor
+/// output index; they are attributed to the first id-less item that finishes.
+const ANONYMOUS_ITEM_KEY: &str = "";
 
 /// What one SSE message produced.
 #[derive(Default)]
@@ -44,6 +48,16 @@ impl Step {
     }
 }
 
+/// `status` of an output item the provider stopped before it was done.
+const INCOMPLETE_STATUS: &str = "incomplete";
+
+/// How far along an output item was when the provider reported it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemPhase {
+    Announced,
+    Finished,
+}
+
 /// A function call being assembled from `output_item.added`,
 /// `function_call_arguments.*`, and `output_item.done` events. Providers
 /// disagree on which identifier each event carries, so a call is matched by
@@ -55,6 +69,9 @@ struct PendingCall {
     output_index: Option<u64>,
     name: Option<String>,
     arguments: String,
+    /// The provider said the arguments are complete (`arguments.done`, or an
+    /// item that was not cut off).
+    finished: bool,
 }
 
 struct CallIds<'a> {
@@ -97,8 +114,8 @@ impl<'a> CallIds<'a> {
 #[derive(Default)]
 pub(super) struct ResponseStream {
     calls: Vec<PendingCall>,
-    /// Ids of output items whose text already reached the caller as deltas.
-    streamed_text: HashSet<String>,
+    /// The text of each output item that already reached the caller.
+    streamed_text: HashMap<String, String>,
     /// Same, for reasoning summaries.
     streamed_reasoning: HashSet<String>,
     /// Keys of reasoning items already emitted as replay items.
@@ -117,8 +134,14 @@ impl ResponseStream {
         if data.trim() == "[DONE]" {
             return Ok(Step::default());
         }
-        let payload: Value = serde_json::from_str(data)
-            .map_err(|err| LocalAgentError::Parse(format!("malformed event: {err}: {data}")))?;
+        // The payload is deliberately not echoed: it carries conversation text
+        // and encrypted reasoning, and errors end up in logs and the UI.
+        let payload: Value = serde_json::from_str(data).map_err(|err| {
+            LocalAgentError::Parse(format!(
+                "malformed {sse_event:?} event ({} bytes): {err}",
+                data.len()
+            ))
+        })?;
         let kind = payload
             .get("type")
             .and_then(Value::as_str)
@@ -146,7 +169,7 @@ impl ResponseStream {
                 Ok(Step::default())
             }
             "response.output_item.done" => Ok(Step::with_events(self.item_done(&payload))),
-            "response.completed" => self.complete(&payload),
+            "response.completed" => self.complete(&payload, false),
             "response.incomplete" => self.incomplete(&payload),
             "response.failed" | "error" => Err(failure_error(&payload, config)),
             // created, in_progress, content_part.*, output_text.done, ...
@@ -158,7 +181,10 @@ impl ResponseStream {
         let Some(delta) = non_empty_str(payload, "delta") else {
             return vec![];
         };
-        self.streamed_text.insert(event_item_key(payload));
+        self.streamed_text
+            .entry(event_item_key(payload))
+            .or_default()
+            .push_str(delta);
         vec![AgentEvent::TextDelta(delta.to_string())]
     }
 
@@ -193,7 +219,7 @@ impl ResponseStream {
             return;
         }
         let output_index = payload.get("output_index").and_then(Value::as_u64);
-        self.absorb_function_call(item, output_index);
+        self.absorb_function_call(item, output_index, ItemPhase::Announced);
     }
 
     fn arguments_delta(&mut self, payload: &Value) {
@@ -213,6 +239,7 @@ impl ResponseStream {
         if let Some(arguments) = non_empty_str(payload, "arguments") {
             call.arguments = arguments.to_string();
         }
+        call.finished = true;
     }
 
     fn item_done(&mut self, payload: &Value) -> Vec<AgentEvent> {
@@ -227,18 +254,21 @@ impl ResponseStream {
     fn finish_item(&mut self, item: &Value, output_index: Option<u64>) -> Vec<AgentEvent> {
         match item.get("type").and_then(Value::as_str) {
             Some("function_call") => {
-                self.absorb_function_call(item, output_index);
+                self.absorb_function_call(item, output_index, ItemPhase::Finished);
                 vec![]
             }
-            Some("reasoning") => self.finish_reasoning(item),
-            Some("message") => self.finish_message(item),
+            Some("reasoning") => self.finish_reasoning(item, output_index),
+            Some("message") => self.finish_message(item, output_index),
             _ => vec![],
         }
     }
 
-    fn finish_reasoning(&mut self, item: &Value) -> Vec<AgentEvent> {
+    fn finish_reasoning(&mut self, item: &Value, output_index: Option<u64>) -> Vec<AgentEvent> {
         let mut events = vec![];
-        let key = output_item_key(item);
+        let key = output_item_key(item, output_index);
+        if self.streamed_reasoning.remove(ANONYMOUS_ITEM_KEY) {
+            self.streamed_reasoning.insert(key.clone());
+        }
         if !self.streamed_reasoning.contains(&key)
             && let Some(text) = reasoning_text(item)
         {
@@ -253,30 +283,46 @@ impl ResponseStream {
         events
     }
 
-    fn finish_message(&mut self, item: &Value) -> Vec<AgentEvent> {
-        let key = output_item_key(item);
-        if self.streamed_text.contains(&key) {
-            return vec![];
+    /// Emits whatever part of the finished message the deltas did not carry.
+    /// If the deltas diverged from the final text there is nothing sound to
+    /// add, so the streamed text stands.
+    fn finish_message(&mut self, item: &Value, output_index: Option<u64>) -> Vec<AgentEvent> {
+        let key = output_item_key(item, output_index);
+        if let Some(anonymous) = self.streamed_text.remove(ANONYMOUS_ITEM_KEY) {
+            self.streamed_text.entry(key.clone()).or_insert(anonymous);
         }
+        let emitted = self.streamed_text.entry(key).or_default();
         let text = message_text(item);
-        if text.is_empty() {
+        let Some(rest) = text
+            .strip_prefix(emitted.as_str())
+            .filter(|rest| !rest.is_empty())
+        else {
             return vec![];
-        }
-        self.streamed_text.insert(key);
-        vec![AgentEvent::TextDelta(text)]
+        };
+        let rest = rest.to_string();
+        emitted.push_str(&rest);
+        vec![AgentEvent::TextDelta(rest)]
     }
 
-    fn absorb_function_call(&mut self, item: &Value, output_index: Option<u64>) {
+    /// Folds a function-call item into its pending call. An announced item
+    /// is a snapshot from before the arguments streamed, so only the
+    /// fragments can extend it. A finished item holds the whole arguments and
+    /// wins over a streamed prefix whose `arguments.done` never came, unless
+    /// the provider flagged it as cut off.
+    fn absorb_function_call(&mut self, item: &Value, output_index: Option<u64>, phase: ItemPhase) {
         let call = self.call_mut(&CallIds::of_item(item, output_index));
         if let Some(name) = non_empty_str(item, "name") {
             call.name = Some(name.to_string());
         }
-        // The streamed fragments are authoritative unless there are none.
-        if call.arguments.is_empty()
-            && let Some(arguments) = non_empty_str(item, "arguments")
+        let arguments = non_empty_str(item, "arguments");
+        let finished = phase == ItemPhase::Finished
+            && item.get("status").and_then(Value::as_str) != Some(INCOMPLETE_STATUS);
+        if let Some(arguments) = arguments
+            && (finished || call.arguments.is_empty())
         {
             call.arguments = arguments.to_string();
         }
+        call.finished |= finished;
     }
 
     /// Finds the pending call an event refers to, or starts tracking it, and
@@ -299,14 +345,20 @@ impl ResponseStream {
         call
     }
 
-    fn complete(&mut self, payload: &Value) -> Result<Step, LocalAgentError> {
+    /// Ends the turn. With `drop_unfinished`, function calls the provider did
+    /// not finish are discarded instead of run with whatever arrived.
+    fn complete(
+        &mut self,
+        payload: &Value,
+        drop_unfinished: bool,
+    ) -> Result<Step, LocalAgentError> {
         let response = payload.get("response").unwrap_or(payload);
         let mut events = vec![];
         let output = response.get("output").and_then(Value::as_array);
         for (index, item) in output.into_iter().flatten().enumerate() {
             events.extend(self.finish_item(item, u64::try_from(index).ok()));
         }
-        events.extend(self.flush_tool_calls()?);
+        events.extend(self.flush_tool_calls(drop_unfinished)?);
         if let Some(usage) = usage_event(response) {
             events.push(usage);
         }
@@ -323,7 +375,7 @@ impl ResponseStream {
             .unwrap_or("unknown");
         if reason == MAX_OUTPUT_TOKENS_REASON {
             log::warn!("Responses output was cut off by the output token limit");
-            return self.complete(payload);
+            return self.complete(payload, true);
         }
         Err(LocalAgentError::ErrorStatus {
             status: 400,
@@ -331,8 +383,21 @@ impl ResponseStream {
         })
     }
 
-    fn flush_tool_calls(&mut self) -> Result<Vec<AgentEvent>, LocalAgentError> {
+    fn flush_tool_calls(
+        &mut self,
+        drop_unfinished: bool,
+    ) -> Result<Vec<AgentEvent>, LocalAgentError> {
         let mut calls = std::mem::take(&mut self.calls);
+        if drop_unfinished {
+            let announced = calls.len();
+            calls.retain(|call| call.finished);
+            if calls.len() < announced {
+                log::warn!(
+                    "Dropped {} function call(s) cut off by the output token limit",
+                    announced - calls.len()
+                );
+            }
+        }
         calls.sort_by_key(|call| call.output_index.unwrap_or(u64::MAX));
         calls.into_iter().map(tool_call_event).collect()
     }
@@ -436,18 +501,26 @@ fn message_text(item: &Value) -> String {
         .collect()
 }
 
-/// The output item a streamed event belongs to. Providers that omit ids all
-/// share the empty key, which still keeps streamed and backfilled text from
-/// being emitted twice.
+/// The output item a streamed event belongs to: its id, else its position in
+/// the output. Events naming neither share [`ANONYMOUS_ITEM_KEY`].
 fn event_item_key(payload: &Value) -> String {
-    non_empty_str(payload, "item_id")
-        .unwrap_or_default()
-        .to_string()
+    item_key(
+        non_empty_str(payload, "item_id"),
+        payload.get("output_index").and_then(Value::as_u64),
+    )
 }
 
 /// The key under which [`event_item_key`] files the deltas of this item.
-fn output_item_key(item: &Value) -> String {
-    non_empty_str(item, "id").unwrap_or_default().to_string()
+fn output_item_key(item: &Value, output_index: Option<u64>) -> String {
+    item_key(non_empty_str(item, "id"), output_index)
+}
+
+fn item_key(id: Option<&str>, output_index: Option<u64>) -> String {
+    match (id, output_index) {
+        (Some(id), _) => id.to_string(),
+        (None, Some(index)) => format!("#{index}"),
+        (None, None) => ANONYMOUS_ITEM_KEY.to_string(),
+    }
 }
 
 fn non_empty_str<'a>(value: &'a Value, field: &str) -> Option<&'a str> {

@@ -574,3 +574,193 @@ fn a_failure_without_details_never_echoes_a_large_payload() {
         body.len()
     );
 }
+
+fn message(id: Option<&str>, text: &str) -> Value {
+    let mut item = json!({
+        "type": "message", "role": "assistant",
+        "content": [{ "type": "output_text", "text": text }],
+    });
+    if let (Some(id), Some(object)) = (id, item.as_object_mut()) {
+        object.insert("id".to_string(), json!(id));
+    }
+    item
+}
+
+#[test]
+fn the_unstreamed_rest_of_a_partly_streamed_message_is_backfilled() {
+    let events = run(vec![
+        text_delta("msg_1", "Hello"),
+        completed(json!([message(Some("msg_1"), "Hello world")])),
+    ])
+    .expect("stream should succeed");
+
+    assert_eq!(
+        events,
+        vec![
+            AgentEvent::TextDelta("Hello".to_string()),
+            AgentEvent::TextDelta(" world".to_string()),
+            usage(),
+        ]
+    );
+}
+
+#[test]
+fn id_less_messages_are_told_apart_by_output_index() {
+    let events = run(vec![completed(json!([
+        message(None, "first"),
+        message(None, "second"),
+    ]))])
+    .expect("stream should succeed");
+
+    assert_eq!(
+        events,
+        vec![
+            AgentEvent::TextDelta("first".to_string()),
+            AgentEvent::TextDelta("second".to_string()),
+            usage(),
+        ]
+    );
+}
+
+#[test]
+fn an_id_less_message_streamed_by_output_index_is_not_repeated() {
+    let events = run(vec![
+        json!({ "type": "response.output_text.delta", "output_index": 0, "delta": "first" }),
+        completed(json!([message(None, "first"), message(None, "second")])),
+    ])
+    .expect("stream should succeed");
+
+    assert_eq!(
+        events,
+        vec![
+            AgentEvent::TextDelta("first".to_string()),
+            AgentEvent::TextDelta("second".to_string()),
+            usage(),
+        ]
+    );
+}
+
+#[test]
+fn an_id_less_message_streamed_without_any_index_is_not_repeated() {
+    let events = run(vec![
+        json!({ "type": "response.output_text.delta", "delta": "only" }),
+        completed(json!([message(None, "only")])),
+    ])
+    .expect("stream should succeed");
+
+    assert_eq!(
+        events,
+        vec![AgentEvent::TextDelta("only".to_string()), usage()]
+    );
+}
+
+#[test]
+fn id_less_reasoning_items_keep_their_own_summaries() {
+    let reasoning = |text: &str, encrypted: &str| {
+        json!({
+            "type": "reasoning",
+            "summary": [{ "type": "summary_text", "text": text }],
+            "encrypted_content": encrypted,
+        })
+    };
+    let events = run(vec![completed(json!([
+        reasoning("one", "enc_1"),
+        reasoning("two", "enc_2"),
+    ]))])
+    .expect("stream should succeed");
+
+    let texts: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ReasoningDelta(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["one", "two"]);
+}
+
+#[test]
+fn argument_deltas_without_a_done_event_yield_to_the_finished_item() {
+    let events = run(vec![
+        json!({ "type": "response.output_item.added", "output_index": 0, "item": {
+            "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "run_shell_command", "arguments": "",
+        }}),
+        json!({ "type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": "{\"command\":" }),
+        completed(json!([{
+            "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "run_shell_command",
+            "arguments": "{\"command\":\"ls\"}", "status": "completed",
+        }])),
+    ])
+    .expect("the finished item carries the whole arguments");
+
+    assert_eq!(
+        events,
+        vec![
+            call("call_1", "run_shell_command", json!({ "command": "ls" })),
+            usage()
+        ]
+    );
+}
+
+fn incomplete(output: Value) -> Value {
+    json!({
+        "type": "response.incomplete",
+        "response": {
+            "incomplete_details": { "reason": "max_output_tokens" },
+            "output": output,
+            "usage": { "input_tokens": 11, "output_tokens": 7 },
+        },
+    })
+}
+
+#[test]
+fn a_call_cut_off_by_the_token_limit_is_not_executable() {
+    let announced = json!({ "type": "response.output_item.added", "output_index": 0, "item": {
+        "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "run_shell_command", "arguments": "",
+    }});
+
+    // Announced, but no argument ever arrived.
+    let events = run(vec![
+        announced.clone(),
+        incomplete(json!([{
+            "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "run_shell_command",
+            "arguments": "", "status": "incomplete",
+        }])),
+    ])
+    .expect("a length cutoff is not an error");
+    assert_eq!(events, vec![usage()]);
+
+    // Arguments cut off mid-way: dropped as well, not a parse error.
+    let events = run(vec![
+        announced,
+        json!({ "type": "response.function_call_arguments.delta", "item_id": "fc_1", "output_index": 0, "delta": "{\"command\":" }),
+        incomplete(json!([])),
+    ])
+    .expect("a length cutoff is not an error");
+    assert_eq!(events, vec![usage()]);
+}
+
+#[test]
+fn a_call_finished_before_the_token_limit_is_still_emitted() {
+    let events = run(vec![
+        json!({ "type": "response.function_call_arguments.done", "item_id": "fc_1", "output_index": 0, "name": "t", "call_id": "call_1", "arguments": "{}" }),
+        incomplete(json!([])),
+    ])
+    .expect("a length cutoff is not an error");
+
+    assert_eq!(events, vec![call("call_1", "t", json!({})), usage()]);
+}
+
+#[test]
+fn a_parse_error_names_the_event_but_never_echoes_its_payload() {
+    let data = "{\"secret\": \"sk-leak\" oops";
+    let Err(LocalAgentError::Parse(message)) =
+        ResponseStream::default().ingest("response.output_text.delta", data, &config())
+    else {
+        panic!("expected a parse error");
+    };
+
+    assert!(message.contains("response.output_text.delta"), "{message}");
+    assert!(message.contains(&data.len().to_string()), "{message}");
+    assert!(!message.contains("sk-leak"), "{message}");
+}
