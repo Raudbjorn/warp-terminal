@@ -7,7 +7,8 @@
 //! implies (an untyped node with `properties` is an object) or states
 //! equivalently (`nullable: true` becomes a `null` type member); it never
 //! narrows what a schema accepts, except that an array with no `items` is
-//! given the permissive [`any_value_schema`].
+//! given the permissive [`any_value_schema`], which stops at a fixed array
+//! nesting depth.
 
 use serde_json::{Map, Value, json};
 
@@ -18,6 +19,13 @@ use crate::ToolDefinition;
 const SELF_DESCRIBING_KEYWORDS: [&str; 8] = [
     "type", "$ref", "anyOf", "oneOf", "allOf", "not", "enum", "const",
 ];
+
+/// Keywords that list the alternatives a node accepts.
+const UNION_KEYWORDS: [&str; 2] = ["anyOf", "oneOf"];
+
+/// How many levels of array-in-array [`any_value_union`] accepts. The API takes
+/// no recursive schema here, so the nesting has to stop somewhere.
+const MAX_ANY_VALUE_ARRAY_NESTING: usize = 3;
 
 /// Keywords allowed on a node of a strict-mode schema.
 const STRICT_KEYWORDS: [&str; 8] = [
@@ -94,8 +102,9 @@ fn normalize_parameters(parameters: &Value) -> Value {
 }
 
 fn normalize_node(node: &mut Map<String, Value>) {
-    resolve_nullable(node);
+    // Infer first: `nullable` can only be expressed through a `type`.
     infer_type(node);
+    resolve_nullable(node);
     if node.get("required").is_some_and(Value::is_null) {
         node.remove("required");
     }
@@ -168,7 +177,13 @@ fn resolve_nullable(node: &mut Map<String, Value>) {
 }
 
 fn infer_type(node: &mut Map<String, Value>) {
-    if node.contains_key("type") || node.contains_key("$ref") {
+    // An explicit union already says which types it accepts; a sibling hint
+    // such as `maxLength` must not intersect it with a single inferred type.
+    if UNION_KEYWORDS
+        .iter()
+        .chain(["type", "$ref"].iter())
+        .any(|keyword| node.contains_key(*keyword))
+    {
         return;
     }
     let has_any = |keywords: &[&str]| keywords.iter().any(|keyword| node.contains_key(*keyword));
@@ -220,14 +235,28 @@ fn any_value_schema() -> Value {
     json!({ "anyOf": any_value_union() })
 }
 
+/// Every JSON type, with arrays of any such value nested up to
+/// [`MAX_ANY_VALUE_ARRAY_NESTING`] deep. An unconstrained object needs no
+/// bound: `properties: {}` leaves its contents open.
 fn any_value_union() -> Value {
-    json!([
-        { "type": "string" },
-        { "type": "number" },
-        { "type": "boolean" },
-        { "type": "object", "properties": {} },
-        { "type": "array", "items": { "type": "string" } },
-    ])
+    Value::Array(any_value_members(MAX_ANY_VALUE_ARRAY_NESTING))
+}
+
+fn any_value_members(array_nesting: usize) -> Vec<Value> {
+    let mut members = vec![
+        json!({ "type": "string" }),
+        json!({ "type": "number" }),
+        json!({ "type": "boolean" }),
+        json!({ "type": "null" }),
+        json!({ "type": "object", "properties": {} }),
+    ];
+    if array_nesting > 0 {
+        members.push(json!({
+            "type": "array",
+            "items": { "anyOf": any_value_members(array_nesting - 1) },
+        }));
+    }
+    members
 }
 
 /// Whether a (normalized) schema already meets every strict-mode rule, so

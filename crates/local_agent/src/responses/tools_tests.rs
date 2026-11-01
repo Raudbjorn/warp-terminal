@@ -375,3 +375,111 @@ fn strict_is_off_beyond_the_size_ceilings() {
     assert!(strict_of(objects_nested(MAX_STRICT_NESTING - 1)));
     assert!(!strict_of(objects_nested(MAX_STRICT_NESTING)));
 }
+
+/// Minimal validator for the schema subset normalization emits: enough to ask
+/// whether a value is still accepted after a node was rewritten.
+fn accepts(schema: &Value, value: &Value) -> bool {
+    let Some(schema) = schema.as_object() else {
+        return false;
+    };
+    if let Some(Value::Array(members)) = schema.get("anyOf") {
+        return members.iter().any(|member| accepts(member, value));
+    }
+    let kind_matches = |kind: &str| match (kind, value) {
+        ("string", Value::String(_))
+        | ("boolean", Value::Bool(_))
+        | ("null", Value::Null)
+        | ("number", Value::Number(_))
+        | ("object", Value::Object(_))
+        | ("array", Value::Array(_)) => true,
+        ("integer", Value::Number(number)) => number.is_i64() || number.is_u64(),
+        _ => false,
+    };
+    let type_ok = match schema.get("type") {
+        Some(Value::String(kind)) => kind_matches(kind),
+        Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).any(kind_matches),
+        _ => true,
+    };
+    let items_ok = match (schema.get("items"), value) {
+        (Some(items), Value::Array(elements)) => elements.iter().all(|e| accepts(items, e)),
+        _ => true,
+    };
+    type_ok && items_ok
+}
+
+#[test]
+fn an_unconstrained_property_still_accepts_every_json_value() {
+    let parameters = parameters_of(json!({
+        "type": "object",
+        "properties": { "payload": {}, "list": { "type": "array" } },
+    }));
+
+    for value in [
+        json!(null),
+        json!("s"),
+        json!(1),
+        json!(1.5),
+        json!(true),
+        json!({ "k": [1, null] }),
+        json!([1, 2]),
+        json!([null, true, { "a": 1 }]),
+        json!([["a"], [1, [2]]]),
+    ] {
+        assert!(
+            accepts(&parameters["properties"]["payload"], &value),
+            "payload rejects {value}"
+        );
+        assert!(
+            accepts(&parameters["properties"]["list"], &value) == value.is_array(),
+            "list mishandles {value}"
+        );
+    }
+}
+
+#[test]
+fn an_unconstrained_property_cannot_make_a_tool_strict() {
+    assert!(!strict_of(json!({
+        "type": "object",
+        "properties": { "payload": {} },
+        "required": ["payload"],
+        "additionalProperties": false,
+    })));
+}
+
+#[test]
+fn nullable_survives_type_inference() {
+    let parameters = parameters_of(json!({
+        "type": "object",
+        "properties": {
+            "o": { "properties": { "x": { "type": "string" } }, "nullable": true },
+            "s": { "maxLength": 5, "nullable": true },
+        },
+    }));
+
+    assert_eq!(
+        parameters["properties"]["o"]["type"],
+        json!(["object", "null"])
+    );
+    assert_eq!(
+        parameters["properties"]["s"]["type"],
+        json!(["string", "null"])
+    );
+}
+
+#[test]
+fn a_declared_union_is_not_narrowed_by_a_sibling_keyword() {
+    let parameters = parameters_of(json!({
+        "type": "object",
+        "properties": {
+            "a": { "anyOf": [{ "type": "string" }, { "type": "null" }], "maxLength": 100 },
+            "b": { "oneOf": [{ "type": "string" }, { "type": "null" }], "minItems": 1 },
+        },
+    }));
+
+    for name in ["a", "b"] {
+        assert!(
+            parameters["properties"][name].get("type").is_none(),
+            "{name}"
+        );
+    }
+}
