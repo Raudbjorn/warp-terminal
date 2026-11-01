@@ -1880,7 +1880,7 @@ pub(crate) fn render_tool_result_text(result: &api::message::ToolCallResult) -> 
                         // The payload is base64 image data: describe it, never
                         // dump it into the prompt.
                         Some(McpContent::Image(image)) => format!(
-                            "(image content, {} bytes, {})",
+                            "(image content, {} base64 characters, {})",
                             image.data.len(),
                             image.mime_type
                         ),
@@ -1965,7 +1965,7 @@ fn render_mcp_resource_content(content: &api::McpResourceContent) -> String {
         }
         Some(api::mcp_resource_content::ContentType::Binary(binary)) => {
             format!(
-                "=== {} ===\n(binary content, {} bytes, {})",
+                "=== {} ===\n(binary content, {} base64 characters, {})",
                 content.uri,
                 binary.data.len(),
                 binary.mime_type

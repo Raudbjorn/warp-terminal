@@ -1436,7 +1436,7 @@ mod tool_result_rendering {
 
         let text = render_tool_result_text(&result);
 
-        assert_eq!(text, "(image content, 4096 bytes, image/png)");
+        assert_eq!(text, "(image content, 4096 base64 characters, image/png)");
     }
 
     #[test]
