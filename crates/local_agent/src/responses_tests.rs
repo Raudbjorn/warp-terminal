@@ -846,3 +846,31 @@ async fn dropping_the_stream_aborts_a_response_that_stalls_midway() {
 
     assert_closes(connection_closed).await;
 }
+
+#[tokio::test]
+async fn transport_failures_never_carry_the_request_url() {
+    for schema in [EndpointSchema::Responses, EndpointSchema::ChatCompletions] {
+        // Port 9 (discard) refuses connections: a pure transport failure.
+        let config = LocalEndpointConfig {
+            schema,
+            ..config_for_url("http://user:pass-word@127.0.0.1:9/v1?api_key=hunter2".to_string())
+        };
+
+        let turn = match schema {
+            EndpointSchema::Responses => {
+                run_turn_with_policy(user_transcript(), vec![], config, fast_policy())
+            }
+            EndpointSchema::ChatCompletions => crate::run_turn(user_transcript(), vec![], config),
+        };
+        let results = timeout(PROMPT, turn.collect::<Vec<_>>())
+            .await
+            .expect("a refused connection must fail promptly");
+
+        let [Err(LocalAgentError::Transport(message))] = &results[..] else {
+            panic!("{schema:?}: expected one transport error, got {results:?}");
+        };
+        for secret in ["hunter2", "pass-word", "api_key"] {
+            assert!(!message.contains(secret), "{secret} leaked into {message}");
+        }
+    }
+}

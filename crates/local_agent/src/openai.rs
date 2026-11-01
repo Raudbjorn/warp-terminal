@@ -354,7 +354,9 @@ pub(crate) async fn map_event_source_error(
                 "endpoint did not return an event stream (content-type {content_type:?}): {body}"
             ))
         }
-        Error::Transport(err) => LocalAgentError::Transport(err.to_string()),
+        // reqwest's text embeds the request URL, whose query or userinfo may
+        // carry credentials, and this error reaches logs and the UI.
+        Error::Transport(err) => LocalAgentError::Transport(err.without_url().to_string()),
         Error::Utf8(err) => LocalAgentError::Parse(err.to_string()),
         Error::Parser(err) => LocalAgentError::Parse(err.to_string()),
         Error::InvalidLastEventId(id) => {
