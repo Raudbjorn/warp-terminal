@@ -22,6 +22,8 @@ use warp_core::features::FeatureFlag;
 use warpui::r#async::FutureExt;
 use warpui::{AppContext, Entity, EntityId, ModelContext, ModelHandle, SingletonEntity};
 
+#[cfg(not(target_family = "wasm"))]
+use super::generate_ai_input_suggestions::local::InputSuggestionRoute;
 use super::generate_ai_input_suggestions::{
     GenerateAIInputSuggestionsRequest, GenerateAIInputSuggestionsResponseV2, NextCommandContext,
     create_generate_ai_input_suggestions_request, get_context_messages,
@@ -69,20 +71,33 @@ pub fn is_next_command_enabled(app: &warpui::AppContext) -> bool {
 
 /// Fetches AI input suggestions, routing to the user's custom endpoint when one
 /// was resolved (local agent loop) and otherwise to the Warp server. Resolution
-/// happens on the main thread before spawning; `local_endpoint` carries the
-/// result into the async task.
+/// happens on the main thread before spawning; `route` carries the result into
+/// the async task.
 async fn fetch_input_suggestions(
     server_api: &ServerApi,
-    #[cfg(not(target_family = "wasm"))] local_endpoint: &Option<local_agent::LocalEndpointConfig>,
+    #[cfg(not(target_family = "wasm"))] route: &InputSuggestionRoute,
     request: &GenerateAIInputSuggestionsRequest,
     team_scope: RequestTeamScope,
 ) -> Result<GenerateAIInputSuggestionsResponseV2, AIApiError> {
     #[cfg(not(target_family = "wasm"))]
-    if let Some(endpoint) = local_endpoint {
-        return super::generate_ai_input_suggestions::local::generate_local_input_suggestions(
-            request, endpoint,
-        )
-        .await;
+    match route {
+        InputSuggestionRoute::Server => {}
+        InputSuggestionRoute::Custom(endpoint) => {
+            return super::generate_ai_input_suggestions::local::generate_local_input_suggestions(
+                request, endpoint,
+            )
+            .await;
+        }
+        InputSuggestionRoute::UnsupportedSchema {
+            endpoint_name,
+            schema_name,
+        } => {
+            return Err(AIApiError::Other(anyhow::anyhow!(
+                "next command predictions are not available for custom endpoint {endpoint_name:?}: \
+                 the {schema_name} protocol is not supported, and the request is not sent to the Warp \
+                 server instead"
+            )));
+        }
     }
     server_api
         .generate_ai_input_suggestions(request, team_scope)
@@ -410,12 +425,11 @@ impl NextCommandModel {
         // endpoint instead of the Warp server. Must happen here (with `ctx`)
         // before spawning the request task.
         #[cfg(not(target_family = "wasm"))]
-        let local_endpoint =
-            super::generate_ai_input_suggestions::local::resolve_local_input_endpoint(
-                ctx,
-                terminal_view_id,
-                &team_context,
-            );
+        let route = super::generate_ai_input_suggestions::local::resolve_local_input_endpoint(
+            ctx,
+            terminal_view_id,
+            &team_context,
+        );
         let terminal_model = self.model.clone();
         let cached_next_command_context = self.cached_zerostate_next_command_context.clone();
 
@@ -542,7 +556,7 @@ impl NextCommandModel {
                             fetch_input_suggestions(
                                 &server_api,
                                 #[cfg(not(target_family = "wasm"))]
-                                &local_endpoint,
+                                &route,
                                 &request,
                                 team_scope,
                             )
@@ -629,7 +643,7 @@ impl NextCommandModel {
                     let response = fetch_input_suggestions(
                         &server_api,
                         #[cfg(not(target_family = "wasm"))]
-                        &local_endpoint,
+                        &route,
                         &request,
                                 team_scope,
                     )

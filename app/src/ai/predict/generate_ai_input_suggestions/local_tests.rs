@@ -109,6 +109,13 @@ fn prefix_match_is_kept() {
 
 // ── endpoint resolution ─────────────────────────────────────────────────
 
+fn custom(route: InputSuggestionRoute) -> LocalEndpointConfig {
+    match route {
+        InputSuggestionRoute::Custom(config) => config,
+        other => panic!("expected a custom endpoint, got {other:?}"),
+    }
+}
+
 fn endpoint(name: &str, url: &str, key: &str, models: &[(&str, &str)]) -> CustomEndpoint {
     CustomEndpoint {
         name: name.to_string(),
@@ -135,7 +142,7 @@ fn picks_endpoint_by_active_model_config_key() {
         &[("qwen3:8b", "cfg-123")],
     )];
 
-    let resolved = pick_custom_endpoint("cfg-123", &endpoints).expect("should resolve");
+    let resolved = custom(pick_custom_endpoint("cfg-123", &endpoints));
     assert_eq!(resolved.base_url, "http://localhost:11434/v1");
     assert_eq!(resolved.api_key, "ollama");
     assert_eq!(resolved.model_slug, "qwen3:8b");
@@ -149,7 +156,10 @@ fn returns_none_for_builtin_model() {
         "ollama",
         &[("qwen3:8b", "cfg-123")],
     )];
-    assert!(pick_custom_endpoint("claude-4-sonnet", &endpoints).is_none());
+    assert!(matches!(
+        pick_custom_endpoint("claude-4-sonnet", &endpoints),
+        InputSuggestionRoute::Server
+    ));
 }
 
 #[test]
@@ -163,8 +173,14 @@ fn skips_endpoints_with_empty_url() {
             &[("m", "cfg-2")],
         ),
     ];
-    assert!(pick_custom_endpoint("cfg-1", &endpoints).is_none());
-    assert!(pick_custom_endpoint("cfg-2", &endpoints).is_some());
+    assert!(matches!(
+        pick_custom_endpoint("cfg-1", &endpoints),
+        InputSuggestionRoute::Server
+    ));
+    assert!(matches!(
+        pick_custom_endpoint("cfg-2", &endpoints),
+        InputSuggestionRoute::Custom(_)
+    ));
 }
 
 fn endpoint_with_schema(schema: CustomEndpointSchema, config_key: &str) -> CustomEndpoint {
@@ -186,7 +202,7 @@ fn chat_completions_endpoints_resolve_to_the_chat_schema() {
         "cfg-1",
     )];
 
-    let resolved = pick_custom_endpoint("cfg-1", &endpoints).expect("should resolve");
+    let resolved = custom(pick_custom_endpoint("cfg-1", &endpoints));
     assert_eq!(resolved.schema, EndpointSchema::ChatCompletions);
 }
 
@@ -197,7 +213,7 @@ fn responses_endpoints_resolve_to_the_responses_schema() {
         "cfg-1",
     )];
 
-    let resolved = pick_custom_endpoint("cfg-1", &endpoints).expect("should resolve");
+    let resolved = custom(pick_custom_endpoint("cfg-1", &endpoints));
     assert_eq!(resolved.schema, EndpointSchema::Responses);
     assert_eq!(resolved.model_slug, "gpt-5");
 }
@@ -209,16 +225,39 @@ fn schema_follows_the_matched_endpoint_not_the_first_one() {
         endpoint_with_schema(CustomEndpointSchema::OpenaiResponses, "cfg-responses"),
     ];
 
-    let resolved = pick_custom_endpoint("cfg-responses", &endpoints).expect("should resolve");
+    let resolved = custom(pick_custom_endpoint("cfg-responses", &endpoints));
     assert_eq!(resolved.schema, EndpointSchema::Responses);
 }
 
 #[test]
-fn anthropic_messages_endpoints_are_not_resolved() {
+fn anthropic_messages_endpoints_never_fall_back_to_the_warp_server() {
     let endpoints = vec![endpoint_with_schema(
         CustomEndpointSchema::AnthropicMessages,
         "cfg-1",
     )];
 
-    assert!(pick_custom_endpoint("cfg-1", &endpoints).is_none());
+    assert!(matches!(
+        pick_custom_endpoint("cfg-1", &endpoints),
+        InputSuggestionRoute::UnsupportedSchema {
+            ref endpoint_name,
+            schema_name: "Anthropic Messages",
+        } if endpoint_name == "Provider"
+    ));
+}
+
+#[test]
+fn an_unsupported_endpoint_that_does_not_serve_the_active_model_is_ignored() {
+    let endpoints = vec![
+        endpoint_with_schema(CustomEndpointSchema::AnthropicMessages, "cfg-anthropic"),
+        endpoint_with_schema(CustomEndpointSchema::OpenaiChatCompletions, "cfg-chat"),
+    ];
+
+    assert!(matches!(
+        pick_custom_endpoint("cfg-chat", &endpoints),
+        InputSuggestionRoute::Custom(_)
+    ));
+    assert!(matches!(
+        pick_custom_endpoint("claude-4-sonnet", &endpoints),
+        InputSuggestionRoute::Server
+    ));
 }

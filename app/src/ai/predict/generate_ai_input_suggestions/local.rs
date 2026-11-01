@@ -18,10 +18,27 @@ use crate::ai::llms::LLMPreferences;
 use crate::server::server_api::AIApiError;
 use crate::workspaces::user_workspaces::{TeamScope, UserWorkspaces};
 
-/// Resolves the local endpoint to use for a next-command prediction, or `None`
-/// to fall back to the server. Returns a config only when custom endpoints are
-/// permitted for `scope` and the active base model belongs to one of the user's
-/// custom endpoints.
+/// Where a next-command prediction is sent.
+#[derive(Debug)]
+pub(crate) enum InputSuggestionRoute {
+    /// The Warp server: the active base model is not served by a custom
+    /// endpoint, or custom endpoints are not permitted.
+    Server,
+    /// The user's custom endpoint serving the active base model.
+    Custom(LocalEndpointConfig),
+    /// A custom endpoint serves the active base model but speaks a protocol
+    /// the engine cannot. The request must not fall back to the Warp server:
+    /// the user picked their own endpoint for this model, and the terminal
+    /// context in the request would leave their machine for a third party.
+    UnsupportedSchema {
+        endpoint_name: String,
+        schema_name: &'static str,
+    },
+}
+
+/// Resolves where a next-command prediction goes. A custom endpoint is chosen
+/// only when custom endpoints are permitted for `scope` and the active base
+/// model belongs to one of the user's custom endpoints.
 ///
 /// `scope` is the live team scope rather than a resolved `RequestTeamScope`
 /// because the endpoint policy is read per team.
@@ -29,14 +46,14 @@ pub(crate) fn resolve_local_input_endpoint(
     ctx: &AppContext,
     terminal_view_id: Option<EntityId>,
     scope: &(impl TeamScope + ?Sized),
-) -> Option<LocalEndpointConfig> {
+) -> InputSuggestionRoute {
     // The same gate agent requests apply (`ai::agent::api`): without it, a user or team that
     // may not use custom endpoints would still have next-command predictions sent to one.
     let user_workspaces = UserWorkspaces::as_ref(ctx);
     if !(user_workspaces.is_byo_endpoint_enabled(ctx)
         && user_workspaces.are_member_byo_endpoints_allowed(scope))
     {
-        return None;
+        return InputSuggestionRoute::Server;
     }
     let active_model_id = LLMPreferences::as_ref(ctx)
         .get_active_base_model_for_team_uid(scope.team_uid(), ctx, terminal_view_id)
@@ -66,46 +83,46 @@ fn engine_schema(schema: CustomEndpointSchema) -> Option<EndpointSchema> {
 }
 
 /// Finds the custom endpoint + model whose `config_key` matches the active base
-/// model id, skipping endpoints with an empty URL or a schema the engine cannot
-/// speak. The endpoint's schema is carried through so Responses endpoints are
-/// called with the Responses protocol.
+/// model id, skipping endpoints with an empty URL. The endpoint's schema is
+/// carried through so Responses endpoints are called with the Responses
+/// protocol; an endpoint that serves the model over a schema the engine cannot
+/// speak yields [`InputSuggestionRoute::UnsupportedSchema`], not a fallback.
 pub(crate) fn pick_custom_endpoint(
     active_model_id: &str,
     endpoints: &[CustomEndpoint],
-) -> Option<LocalEndpointConfig> {
+) -> InputSuggestionRoute {
     if active_model_id.is_empty() {
-        return None;
+        return InputSuggestionRoute::Server;
     }
     for endpoint in endpoints {
         let base_url = endpoint.url.trim();
         if base_url.is_empty() {
             continue;
         }
-        let Some(schema) = engine_schema(endpoint.schema) else {
-            log::debug!(
-                "local next command: skipping custom endpoint {:?}, unsupported schema {}",
-                endpoint.name,
-                endpoint.schema.display_name()
-            );
-            continue;
-        };
         let api_key = endpoint.api_key.trim();
         for model in &endpoint.models {
             let model_slug = model.name.trim();
             if model_slug.is_empty() {
                 continue;
             }
-            if !model.config_key.is_empty() && model.config_key == active_model_id {
-                return Some(LocalEndpointConfig {
-                    base_url: base_url.to_string(),
-                    api_key: api_key.to_string(),
-                    model_slug: model_slug.to_string(),
-                    schema,
-                });
+            if model.config_key.is_empty() || model.config_key != active_model_id {
+                continue;
             }
+            let Some(schema) = engine_schema(endpoint.schema) else {
+                return InputSuggestionRoute::UnsupportedSchema {
+                    endpoint_name: endpoint.name.clone(),
+                    schema_name: endpoint.schema.display_name(),
+                };
+            };
+            return InputSuggestionRoute::Custom(LocalEndpointConfig {
+                base_url: base_url.to_string(),
+                api_key: api_key.to_string(),
+                model_slug: model_slug.to_string(),
+                schema,
+            });
         }
     }
-    None
+    InputSuggestionRoute::Server
 }
 
 /// Generates a next-command suggestion against the custom endpoint.
