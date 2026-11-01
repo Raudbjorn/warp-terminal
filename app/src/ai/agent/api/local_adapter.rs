@@ -1058,9 +1058,7 @@ impl ToolRegistry {
                 Tool::FileGlobV2(api::message::tool_call::FileGlobV2 {
                     patterns: args.patterns,
                     search_dir: args.search_dir,
-                    max_matches: args.max_matches,
-                    max_depth: args.max_depth,
-                    min_depth: args.min_depth,
+                    ..Default::default()
                 })
             }
             READ_MCP_RESOURCE => {
@@ -1182,9 +1180,6 @@ impl ToolRegistry {
                 json!({
                     "patterns": glob.patterns,
                     "search_dir": glob.search_dir,
-                    "max_matches": glob.max_matches,
-                    "max_depth": glob.max_depth,
-                    "min_depth": glob.min_depth,
                 }),
             ),
             Tool::AskUserQuestion(ask) => (
@@ -1306,13 +1301,6 @@ struct FileGlobArgs {
     patterns: Vec<String>,
     #[serde(default)]
     search_dir: String,
-    /// Zero means unlimited, as on the wire.
-    #[serde(default)]
-    max_matches: i32,
-    #[serde(default)]
-    max_depth: i32,
-    #[serde(default)]
-    min_depth: i32,
 }
 
 #[derive(Deserialize)]
@@ -1638,18 +1626,6 @@ fn builtin_definitions() -> Vec<local_agent::ToolDefinition> {
                     "search_dir": {
                         "type": "string",
                         "description": "Directory to search in. Defaults to the working directory.",
-                    },
-                    "max_matches": {
-                        "type": "integer",
-                        "description": "Maximum number of matches to return. 0 or omitted means unlimited; set it when searching large trees.",
-                    },
-                    "max_depth": {
-                        "type": "integer",
-                        "description": "Maximum directory depth to search; 1 matches only the direct children of search_dir. 0 or omitted means unlimited.",
-                    },
-                    "min_depth": {
-                        "type": "integer",
-                        "description": "Minimum directory depth to match; 2 skips the direct children of search_dir. 0 or omitted means no minimum.",
                     },
                 },
                 "required": ["patterns"],

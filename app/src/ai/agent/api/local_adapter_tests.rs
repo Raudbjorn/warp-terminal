@@ -971,7 +971,23 @@ mod shell_and_glob_tools {
     }
 
     #[test]
-    fn file_glob_limits_reach_the_client_action_and_history() {
+    fn file_glob_does_not_advertise_limits_the_executor_ignores() {
+        let definitions = builtin_definitions();
+        let glob = definitions
+            .iter()
+            .find(|definition| definition.name == "file_glob")
+            .expect("file_glob definition");
+        let properties = glob.parameters["properties"]
+            .as_object()
+            .expect("properties");
+
+        let mut names: Vec<_> = properties.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        assert_eq!(names, ["patterns", "search_dir"]);
+    }
+
+    #[test]
+    fn file_glob_limits_sent_anyway_are_dropped() {
         let tool_call = registry()
             .to_proto_tool_call(&ToolCallRequest {
                 id: "call".to_string(),
@@ -990,33 +1006,15 @@ mod shell_and_glob_tools {
         };
         assert_eq!(
             (glob.max_matches, glob.max_depth, glob.min_depth),
-            (50, 3, 1)
+            (0, 0, 0)
         );
 
         let request = registry()
             .to_request_tool_call(&tool_call)
             .expect("history rebuild");
-        assert_eq!(request.arguments["max_matches"], json!(50));
-        assert_eq!(request.arguments["max_depth"], json!(3));
-        assert_eq!(request.arguments["min_depth"], json!(1));
-    }
-
-    #[test]
-    fn file_glob_limits_are_optional() {
-        let tool_call = registry()
-            .to_proto_tool_call(&ToolCallRequest {
-                id: "call".to_string(),
-                name: "file_glob".to_string(),
-                arguments: json!({ "patterns": ["*.rs"] }),
-            })
-            .expect("mapping");
-        let Some(api::message::tool_call::Tool::FileGlobV2(glob)) = tool_call.tool else {
-            panic!("expected FileGlobV2");
-        };
-
         assert_eq!(
-            (glob.max_matches, glob.max_depth, glob.min_depth),
-            (0, 0, 0)
+            request.arguments,
+            json!({ "patterns": ["*.rs"], "search_dir": "/repo" })
         );
     }
 }
