@@ -2219,6 +2219,63 @@ mod reasoning {
     }
 
     #[test]
+    fn replay_item_backfilled_after_the_text_attaches_to_the_earlier_reasoning_message() {
+        // A provider that omits the reasoning `output_item.done` event only
+        // yields the item at `response.completed`, after the text closed the
+        // reasoning message.
+        let messages = persisted_messages(vec![
+            AgentEvent::ReasoningDelta("Plan".to_string()),
+            AgentEvent::TextDelta("All done.".to_string()),
+            AgentEvent::ReplayItem(replay_item()),
+            AgentEvent::Done,
+        ]);
+
+        let reasoning = reasoning_messages(&messages);
+        assert_eq!(reasoning.len(), 1, "no second carrier message");
+        assert_eq!(reasoning[0].1.reasoning, "Plan");
+        assert!(!reasoning[0].0.server_message_data.is_empty());
+
+        let transcript = transcript_after(messages, user_query_input("thanks"), &route());
+
+        assert_eq!(
+            assistants(&transcript),
+            [&ChatMessage::Assistant {
+                text: "All done.".to_string(),
+                tool_calls: vec![],
+                replay_items: vec![replay_item()],
+            }]
+        );
+    }
+
+    #[test]
+    fn backfilled_replay_items_pair_with_their_reasoning_messages_in_order() {
+        let messages = persisted_messages(vec![
+            AgentEvent::ReasoningDelta("first".to_string()),
+            AgentEvent::TextDelta("Checking.".to_string()),
+            AgentEvent::ReasoningDelta("second".to_string()),
+            shell_call(CALL_ID),
+            AgentEvent::ReplayItem(replay_item()),
+            AgentEvent::ReplayItem(second_replay_item()),
+            AgentEvent::Done,
+        ]);
+
+        let reasoning = reasoning_messages(&messages);
+        assert_eq!(reasoning.len(), 2);
+        assert_eq!(
+            reasoning
+                .iter()
+                .map(|(_, reasoning)| reasoning.reasoning.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert!(
+            reasoning
+                .iter()
+                .all(|(message, _)| !message.server_message_data.is_empty())
+        );
+    }
+
+    #[test]
     fn several_reasoning_items_keep_stream_order() {
         let messages = persisted_messages(vec![
             AgentEvent::ReasoningDelta("first".to_string()),

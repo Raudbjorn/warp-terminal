@@ -15,7 +15,7 @@
 //!   transcript is rebuilt — see [`PersistedReplayItem`].
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -2115,6 +2115,12 @@ pub(crate) struct EventMapper {
     streaming_message_id: Option<String>,
     /// Reasoning message currently receiving summary text appends.
     open_reasoning: Option<OpenReasoning>,
+    /// Ids of reasoning messages that were closed with summary text but no
+    /// replay item, oldest first. A provider that omits the reasoning
+    /// `output_item.done` event only yields the item at `response.completed`,
+    /// after text or a tool call closed the message; the item then belongs to
+    /// the oldest of these rather than to a new message behind the output.
+    unpaid_reasoning_ids: VecDeque<String>,
     input_tokens: u64,
     output_tokens: u64,
     /// Set once a terminal event (`Finished`, or the stream error that makes
@@ -2138,6 +2144,7 @@ impl EventMapper {
             registry: plan.tools.clone(),
             streaming_message_id: None,
             open_reasoning: None,
+            unpaid_reasoning_ids: VecDeque::new(),
             input_tokens: 0,
             output_tokens: 0,
             terminated: false,
@@ -2374,6 +2381,9 @@ impl EventMapper {
                 return self.close_reasoning(None).into_iter().collect();
             }
         };
+        if let Some(message_id) = self.unpaid_reasoning_ids.pop_front() {
+            return vec![self.attach_replay_item(message_id, payload)];
+        }
         if self.open_reasoning.is_some() {
             return self.close_reasoning(Some(payload)).into_iter().collect();
         }
@@ -2387,10 +2397,32 @@ impl EventMapper {
         vec![self.add_messages(vec![message])]
     }
 
+    /// Attaches a replay item payload to an already finished reasoning
+    /// message, so the transcript rebuild finds it ahead of that turn's output.
+    fn attach_replay_item(&self, message_id: String, payload: String) -> Event {
+        let message = api::Message {
+            id: message_id,
+            server_message_data: payload,
+            ..reasoning_message(&self.root_task_id, String::new(), None, String::new())
+        };
+        client_actions(vec![api::client_action::Action::UpdateTaskMessage(
+            api::client_action::UpdateTaskMessage {
+                task_id: self.root_task_id.clone(),
+                message: Some(message),
+                mask: Some(prost_types::FieldMask {
+                    paths: vec![SERVER_MESSAGE_DATA_MASK.to_string()],
+                }),
+            },
+        )])
+    }
+
     /// Marks the open reasoning message as finished (and attaches the replay
     /// item payload, if any). Returns `None` when no reasoning is open.
     fn close_reasoning(&mut self, server_message_data: Option<String>) -> Option<Event> {
         let open = self.open_reasoning.take()?;
+        if server_message_data.is_none() {
+            self.unpaid_reasoning_ids.push_back(open.message_id.clone());
+        }
         let mut paths = vec![AGENT_REASONING_DURATION_MASK.to_string()];
         if server_message_data.is_some() {
             paths.push(SERVER_MESSAGE_DATA_MASK.to_string());
