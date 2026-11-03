@@ -508,7 +508,7 @@ impl RemoteSelections {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum SelectAction {
     Begin {
         position: DisplayPointAndClampDirection,

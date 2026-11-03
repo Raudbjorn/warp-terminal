@@ -227,7 +227,7 @@ impl FrameLayouts {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DisplayPointAndClampDirection {
     pub point: DisplayPoint,
     pub clamp_direction: ClampDirection,

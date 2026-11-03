@@ -209,6 +209,10 @@ pub struct EditorElement {
     voice_input_cursor_icon: Option<Box<dyn Element>>,
     #[cfg_attr(not(feature = "voice_input"), allow(unused))]
     voice_input_toggle_key_code: Option<KeyCode>,
+
+    /// Whether a right-click opens the editor's clipboard context menu. When false, right-clicks
+    /// propagate to parent elements (e.g. the terminal input's own context menu).
+    clipboard_context_menu_enabled: bool,
 }
 
 impl EditorElement {
@@ -258,7 +262,14 @@ impl EditorElement {
             cycle_next_command_hint: None,
             voice_input_cursor_icon: None,
             voice_input_toggle_key_code,
+            clipboard_context_menu_enabled: false,
         }
+    }
+
+    /// Makes right-clicks inside the editor open its clipboard context menu.
+    pub(super) fn with_clipboard_context_menu(mut self, enabled: bool) -> Self {
+        self.clipboard_context_menu_enabled = enabled;
+        self
     }
 
     /// Returns whether or not a given replica id is a local peer.
@@ -542,6 +553,24 @@ impl EditorElement {
         }
 
         false
+    }
+
+    /// Opens the clipboard context menu for right-clicks inside the editor, if enabled.
+    fn right_mouse_down(&self, position: Vector2F, ctx: &mut EventContext) -> bool {
+        if !self.clipboard_context_menu_enabled {
+            return false;
+        }
+        let Some(paint) = self
+            .paint
+            .as_ref()
+            .filter(|paint| paint.rect.contains_point(position))
+        else {
+            return false;
+        };
+        ctx.dispatch_typed_action(EditorAction::OpenClipboardContextMenu(
+            position - paint.rect.origin(),
+        ));
+        true
     }
 
     fn middle_mouse_down(&self, position: Vector2F, ctx: &mut EventContext) -> bool {
@@ -2181,6 +2210,7 @@ impl Element for EditorElement {
             }
             Event::MouseMoved { position, .. } => self.mouse_moved(*position, ctx, app),
             Event::MiddleMouseDown { position, .. } => self.middle_mouse_down(*position, ctx),
+            Event::RightMouseDown { position, .. } => self.right_mouse_down(*position, ctx),
             Event::SetMarkedText {
                 marked_text,
                 selected_range,

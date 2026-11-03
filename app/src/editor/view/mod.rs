@@ -1,3 +1,4 @@
+mod clipboard_context_menu;
 mod element;
 mod figma_utils;
 mod model;
@@ -1026,7 +1027,7 @@ pub fn init(ctx: &mut AppContext) {
 }
 
 /// Actions that can be performed on an [`EditorView`].
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum EditorAction {
     Scroll(Vector2F),
     Select(SelectAction),
@@ -1138,6 +1139,9 @@ pub enum EditorAction {
     ProcessNonImageFiles {
         file_paths: Vec<String>,
     },
+    /// Opens the right-click Cut/Copy/Paste/Select All menu at the given position, relative to
+    /// the editor element's origin.
+    OpenClipboardContextMenu(Vector2F),
 }
 
 impl EditorAction {
@@ -1968,6 +1972,9 @@ pub struct EditorView {
 
     /// See [`EditorOptions::terminal_clipboard_keys`].
     terminal_clipboard_keys: bool,
+
+    /// The right-click clipboard menu, created on first use.
+    clipboard_context_menu: Option<clipboard_context_menu::ClipboardContextMenu>,
 }
 
 pub(super) struct ScrollState {
@@ -3272,6 +3279,7 @@ impl EditorView {
             is_password: options.is_password,
             keymap_context_modifier: options.keymap_context_modifier,
             terminal_clipboard_keys: options.terminal_clipboard_keys,
+            clipboard_context_menu: None,
         }
     }
 
@@ -8563,6 +8571,10 @@ impl TypedActionView for EditorView {
 
     fn handle_action(&mut self, action: &EditorAction, ctx: &mut ViewContext<Self>) {
         use EditorAction::*;
+        if matches!(action, Escape) && self.is_clipboard_context_menu_open() {
+            self.close_clipboard_context_menu(ctx);
+            return;
+        }
         match action {
             Scroll(position) => self.scroll(*position, ctx),
             Select(action) => self.select(action, ctx),
@@ -8731,6 +8743,7 @@ impl TypedActionView for EditorView {
                 selected_range,
             } => self.set_marked_text(marked_text, selected_range, ctx),
             ClearMarkedText => self.clear_marked_text(ctx),
+            OpenClipboardContextMenu(position) => self.open_clipboard_context_menu(*position, ctx),
         }
 
         if self.is_focused() {
@@ -8797,7 +8810,8 @@ impl View for EditorView {
             self.show_autosuggestion_ignore_button,
             self.next_command_state(ctx).is_cycling(),
             ctx,
-        );
+        )
+        .with_clipboard_context_menu(self.clipboard_context_menu_enabled(ctx));
 
         #[cfg(feature = "voice_input")]
         let editor_element = self.configure_editor_element_voice(editor_element, appearance);
@@ -8805,6 +8819,9 @@ impl View for EditorView {
         let hoverable = Hoverable::new(self.hover_handle.clone(), |_state| editor_element.finish())
             .with_cursor(Cursor::IBeam)
             .finish();
+        // The hoverable is laid out at the editor element's origin, which is what the menu
+        // position is relative to.
+        let hoverable = self.render_clipboard_context_menu(hoverable);
 
         match self.render_controls(ctx) {
             Some(controls) => {
@@ -8886,6 +8903,7 @@ impl View for EditorView {
             if self.clear_selections_on_blur {
                 self.clear_selections(ctx);
             }
+            self.close_clipboard_context_menu(ctx);
 
             self.maybe_commit_incomplete_ime_text(ctx);
             ctx.emit(Event::Blurred);
@@ -8929,3 +8947,7 @@ mod tests;
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "clipboard_keys_tests.rs"]
 mod clipboard_keys_tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "clipboard_context_menu_tests.rs"]
+mod clipboard_context_menu_tests;
