@@ -3322,6 +3322,9 @@ impl Input {
                     #[cfg(target_family = "wasm")]
                     include_ai_context_menu: false,
                     delegate_paste_handling: true,
+                    // The terminal input keeps terminal semantics: Ctrl+C clears or
+                    // interrupts, and Ctrl+Shift+C/V copy and paste.
+                    terminal_clipboard_keys: true,
                     keymap_context_modifier: Some(Box::new(move |context, app| {
                         context
                             .set

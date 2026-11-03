@@ -162,6 +162,9 @@ impl CommandSearchView {
                 },
                 ctx,
             )
+            // Like reverse-i-search in a shell, Ctrl+C closes command search (via
+            // `BufferCleared`) rather than copying.
+            .with_terminal_clipboard_keys(ctx)
         });
 
         ctx.subscribe_to_view(&search_bar, |me, _handle, event, ctx| {

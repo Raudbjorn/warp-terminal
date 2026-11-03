@@ -33,7 +33,7 @@ impl EditorView {
     }
 }
 
-fn initialize_app(app: &mut App) {
+pub(super) fn initialize_app(app: &mut App) {
     initialize_settings_for_tests(app);
 
     app.update(|ctx| {

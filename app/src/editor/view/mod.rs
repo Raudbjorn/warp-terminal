@@ -183,6 +183,12 @@ impl fmt::Display for AutosuggestionLocation {
 pub const SELECT_UP_ACTION_NAME: &str = "editor_view:select_up";
 pub const SELECT_DOWN_ACTION_NAME: &str = "editor_view:select_down";
 
+/// Keymap context flag set on every [`EditorView`] that uses standard clipboard keys
+/// (Ctrl+C copies, Ctrl+V pastes) on Linux and Windows. Editors that opt into
+/// [`EditorOptions::terminal_clipboard_keys`] (the terminal input) do not set it, so Ctrl+C
+/// keeps clearing the buffer there.
+pub const STANDARD_CLIPBOARD_KEYS_FLAG: &str = "EditorView_StandardClipboardKeys";
+
 pub fn init(ctx: &mut AppContext) {
     use warpui::keymap::macros::*;
 
@@ -263,6 +269,21 @@ pub fn init(ctx: &mut AppContext) {
             EditorAction::Paste,
             "Paste",
             id!("EditorView") & !id!("IMEOpen"),
+        ),
+        // Standard Ctrl+C / Ctrl+V for non-terminal editors (settings forms, modals, ...).
+        // `ctrl-x` is already Cut via `CustomAction::Cut`. Vim-mode editors keep their own
+        // meaning for these keys (e.g. Ctrl+V for visual block).
+        #[cfg(not(target_os = "macos"))]
+        FixedBinding::new(
+            "ctrl-c",
+            EditorAction::Copy,
+            id!("EditorView") & id!(STANDARD_CLIPBOARD_KEYS_FLAG) & !id!("IMEOpen") & !id!("Vim"),
+        ),
+        #[cfg(not(target_os = "macos"))]
+        FixedBinding::new(
+            "ctrl-v",
+            EditorAction::Paste,
+            id!("EditorView") & id!(STANDARD_CLIPBOARD_KEYS_FLAG) & !id!("IMEOpen") & !id!("Vim"),
         ),
         FixedBinding::new(
             "ctrl-y",
@@ -948,12 +969,21 @@ pub fn init(ctx: &mut AppContext) {
         .with_key_binding("cmdorctrl-i"),
     ]);
 
+    // Editors with standard clipboard keys use Ctrl+C to copy (see the fixed bindings above), so
+    // the clear-buffer binding must not match there. Editable bindings outrank fixed ones, so
+    // without this exclusion Ctrl+C would keep clearing form fields. Vim-mode editors keep
+    // the clear-buffer behavior because the Ctrl+C copy binding excludes them.
+    #[cfg(not(target_os = "macos"))]
+    let clear_buffer_context =
+        id!("EditorView") & !id!("IMEOpen") & !(id!(STANDARD_CLIPBOARD_KEYS_FLAG) & !id!("Vim"));
+    #[cfg(target_os = "macos")]
+    let clear_buffer_context = id!("EditorView") & !id!("IMEOpen");
     ctx.register_editable_bindings([EditableBinding::new(
         "editor_view:clear_buffer",
         "Clear command editor",
         EditorAction::CtrlC,
     )
-    .with_context_predicate(id!("EditorView") & !id!("IMEOpen"))
+    .with_context_predicate(clear_buffer_context)
     .with_custom_action(CustomAction::ClearEditor)]);
 
     ctx.register_editable_bindings([
@@ -1486,6 +1516,10 @@ pub struct EditorOptions {
     /// Optional closure that allows parent views to add flags to the EditorView's keymap context.
     /// This is called during `keymap_context()` and can insert additional flags into the context.
     pub keymap_context_modifier: Option<KeymapContextModifierFn>,
+    /// If true, this editor keeps terminal clipboard semantics on Linux and Windows: Ctrl+C
+    /// clears the buffer (or interrupts) and only Ctrl+Shift+C/V copy and paste. If false (the
+    /// default), Ctrl+C copies and Ctrl+V pastes, as in any other text field.
+    pub terminal_clipboard_keys: bool,
 }
 
 impl Default for EditorOptions {
@@ -1518,6 +1552,7 @@ impl Default for EditorOptions {
             drag_drop_path_transformer: None,
             is_password: false,
             keymap_context_modifier: None,
+            terminal_clipboard_keys: false,
         }
     }
 }
@@ -1553,6 +1588,7 @@ impl From<SingleLineEditorOptions> for EditorOptions {
             drag_drop_path_transformer: None,
             is_password: options.is_password,
             keymap_context_modifier: None,
+            terminal_clipboard_keys: false,
         }
     }
 }
@@ -1929,6 +1965,9 @@ pub struct EditorView {
 
     /// Optional closure that allows parent views to add flags to this editor's keymap context.
     keymap_context_modifier: Option<KeymapContextModifierFn>,
+
+    /// See [`EditorOptions::terminal_clipboard_keys`].
+    terminal_clipboard_keys: bool,
 }
 
 pub(super) struct ScrollState {
@@ -3232,7 +3271,14 @@ impl EditorView {
             process_attached_images_future_handle: None,
             is_password: options.is_password,
             keymap_context_modifier: options.keymap_context_modifier,
+            terminal_clipboard_keys: options.terminal_clipboard_keys,
         }
+    }
+
+    /// Overrides [`EditorOptions::terminal_clipboard_keys`] after construction, for editors built
+    /// by shared components (e.g. the search bar used by command search).
+    pub fn set_terminal_clipboard_keys(&mut self, enabled: bool) {
+        self.terminal_clipboard_keys = enabled;
     }
 
     pub fn set_is_ai_input(&mut self, is_ai_input: bool, ctx: &mut ViewContext<Self>) {
@@ -8800,6 +8846,10 @@ impl View for EditorView {
             context.set.insert("AIInput");
         }
 
+        if !self.terminal_clipboard_keys {
+            context.set.insert(STANDARD_CLIPBOARD_KEYS_FLAG);
+        }
+
         // Allow parent views to add additional flags to the context
         if let Some(modifier) = &self.keymap_context_modifier {
             modifier(&mut context, ctx);
@@ -8875,3 +8925,7 @@ pub fn position_id_for_first_cursor(editor_view_id: EntityId) -> String {
 #[cfg(test)]
 #[path = "mod_tests.rs"]
 mod tests;
+
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "clipboard_keys_tests.rs"]
+mod clipboard_keys_tests;

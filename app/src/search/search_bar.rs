@@ -385,6 +385,16 @@ impl<T: Action + Clone> SearchBar<T> {
         self
     }
 
+    /// Keeps terminal clipboard keys in the search bar editor: Ctrl+C clears the query (which
+    /// emits [`SearchBarEvent::BufferCleared`]) instead of copying. See
+    /// [`crate::editor::EditorOptions::terminal_clipboard_keys`].
+    pub fn with_terminal_clipboard_keys(self, ctx: &mut ViewContext<Self>) -> Self {
+        self.editor_handle.update(ctx, |editor, _ctx| {
+            editor.set_terminal_clipboard_keys(true);
+        });
+        self
+    }
+
     fn handle_mixer_event(&mut self, event: &SearchMixerEvent, ctx: &mut ViewContext<Self>) {
         match event {
             SearchMixerEvent::ResultsChanged => {
