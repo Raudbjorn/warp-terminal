@@ -3474,3 +3474,130 @@ fn terminal_busy_does_not_report_command_success() {
     assert!(text.contains("running-command"));
     assert!(text.contains("not started"));
 }
+
+fn call(id: &str) -> ToolCallRequest {
+    ToolCallRequest {
+        id: id.to_string(),
+        name: "run_shell_command".to_string(),
+        arguments: json!({"command": "ls"}),
+    }
+}
+
+fn assistant_calling(ids: &[&str]) -> ChatMessage {
+    ChatMessage::Assistant {
+        text: String::new(),
+        tool_calls: ids.iter().map(|id| call(id)).collect(),
+        replay_items: vec![],
+    }
+}
+
+fn tool_result(id: &str, content: &str) -> ChatMessage {
+    ChatMessage::Tool {
+        tool_call_id: id.to_string(),
+        content: content.to_string(),
+    }
+}
+
+/// The pairing rule strict OpenAI-compatible servers enforce: each assistant `tool_calls` block is
+/// answered, in the messages directly after it, by exactly its own `tool` results.
+fn assert_tool_calls_paired(transcript: &[ChatMessage]) {
+    let mut index = 0;
+    while index < transcript.len() {
+        match &transcript[index] {
+            ChatMessage::Assistant { tool_calls, .. } if !tool_calls.is_empty() => {
+                let mut pending: Vec<&str> = tool_calls.iter().map(|c| c.id.as_str()).collect();
+                index += 1;
+                while let Some(ChatMessage::Tool { tool_call_id, .. }) = transcript.get(index) {
+                    let position = pending
+                        .iter()
+                        .position(|id| id == tool_call_id)
+                        .unwrap_or_else(|| panic!("{tool_call_id} does not follow its call"));
+                    pending.remove(position);
+                    index += 1;
+                }
+                assert!(pending.is_empty(), "unanswered tool calls: {pending:?}");
+            }
+            ChatMessage::Tool { tool_call_id, .. } => {
+                panic!("{tool_call_id} is a tool result with no call before it")
+            }
+            _ => index += 1,
+        }
+    }
+}
+
+#[test]
+fn repair_leaves_a_well_formed_transcript_unchanged() {
+    let transcript = vec![
+        ChatMessage::User("hi".into()),
+        assistant_calling(&["a", "b"]),
+        tool_result("b", "B"),
+        tool_result("a", "A"),
+        ChatMessage::User("next".into()),
+    ];
+    assert_eq!(repair_tool_call_pairing(transcript.clone()), transcript);
+}
+
+#[test]
+fn repair_answers_a_call_that_never_got_a_result() {
+    // Two parallel calls, one result recorded (the other command never exits), then the next
+    // turn. Strict servers answer this with a 400 on every request that replays it.
+    let repaired = repair_tool_call_pairing(vec![
+        ChatMessage::User("go".into()),
+        assistant_calling(&["a", "b"]),
+        tool_result("a", "A"),
+        assistant_calling(&["c"]),
+        tool_result("c", "C"),
+    ]);
+    assert_tool_calls_paired(&repaired);
+    assert_eq!(repaired.len(), 6);
+    assert_eq!(
+        repaired[3],
+        tool_result("b", UNANSWERED_TOOL_CALL_RESULT),
+        "the placeholder sits in the first call's reply block"
+    );
+}
+
+#[test]
+fn repair_answers_unanswered_calls_at_the_end_of_the_transcript() {
+    let repaired = repair_tool_call_pairing(vec![
+        ChatMessage::User("go".into()),
+        assistant_calling(&["a"]),
+    ]);
+    assert_tool_calls_paired(&repaired);
+}
+
+#[test]
+fn repair_keeps_a_result_that_arrives_after_later_messages_as_a_user_note() {
+    let repaired = repair_tool_call_pairing(vec![
+        assistant_calling(&["a"]),
+        ChatMessage::User("meanwhile".into()),
+        tool_result("a", "late output"),
+    ]);
+    assert_tool_calls_paired(&repaired);
+    assert!(repaired.contains(&ChatMessage::User("late output".into())));
+}
+
+#[test]
+fn a_history_call_without_a_result_does_not_break_the_next_turn() {
+    // The conversation that failed against Minimax: parallel calls `call_1` and `call_2`,
+    // only `call_1` ever reported a result, and the user then sends another message.
+    let req = request(
+        vec![root_task(vec![
+            user_query_message("m1", "start the app"),
+            shell_tool_call_message("m2", "call_1", "ls"),
+            shell_tool_call_message("m3", "call_2", "./app"),
+            shell_result_message("m4", "call_1", "file.txt\n", 0),
+        ])],
+        user_inputs(vec![user_query_input("what happened?")]),
+        "conv-1",
+    );
+
+    let plan = plan_turn(&req, &route()).expect("plan");
+
+    assert_tool_calls_paired(&plan.transcript);
+    assert!(plan.transcript.iter().any(|m| matches!(
+        m,
+        ChatMessage::Tool { tool_call_id, content }
+            if tool_call_id == "call_2" && content == UNANSWERED_TOOL_CALL_RESULT
+    )));
+}

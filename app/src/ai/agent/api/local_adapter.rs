@@ -247,7 +247,7 @@ fn plan_agent_turn(
     }
 
     Ok(TurnPlan {
-        transcript,
+        transcript: repair_tool_call_pairing(transcript),
         tools,
         conversation_id,
         request_id: Uuid::new_v4().to_string(),
@@ -257,6 +257,66 @@ fn plan_agent_turn(
         config_key: route.config_key.clone(),
         model_fingerprint,
     })
+}
+
+/// Result text sent for a tool call the history never recorded a result for.
+const UNANSWERED_TOOL_CALL_RESULT: &str = "No result was recorded for this tool call. It was \
+     started but never reported back (for example a command that is still running, or a call \
+     that was cancelled).";
+
+/// Makes the transcript satisfy the pairing rule OpenAI-compatible servers enforce: every
+/// assistant `tool_calls` entry is answered by a `tool` message in the block directly after it,
+/// and every `tool` message belongs to such a block.
+///
+/// The recorded history does not always satisfy it. A call can have no recorded result (a
+/// command the model started that never exits, or a cancelled call), and a result can arrive
+/// after later messages. Strict servers reject either with a 400 on every following request, so
+/// the conversation could never continue. Unanswered calls get a placeholder result, and a
+/// result that no longer follows its call is kept as a user note so its content is not lost.
+fn repair_tool_call_pairing(
+    transcript: Vec<local_agent::ChatMessage>,
+) -> Vec<local_agent::ChatMessage> {
+    use local_agent::ChatMessage;
+
+    let mut repaired = Vec::with_capacity(transcript.len());
+    let mut messages = transcript.into_iter().peekable();
+    while let Some(message) = messages.next() {
+        match message {
+            ChatMessage::Assistant {
+                text,
+                tool_calls,
+                replay_items,
+            } if !tool_calls.is_empty() => {
+                let call_ids: Vec<String> = tool_calls.iter().map(|call| call.id.clone()).collect();
+                repaired.push(ChatMessage::Assistant {
+                    text,
+                    tool_calls,
+                    replay_items,
+                });
+
+                // Take the contiguous run of results that answer this block, in the order
+                // they were recorded.
+                let mut answered: Vec<String> = Vec::new();
+                while let Some(ChatMessage::Tool { tool_call_id, .. }) = messages.peek() {
+                    if !call_ids.contains(tool_call_id) || answered.contains(tool_call_id) {
+                        break;
+                    }
+                    answered.push(tool_call_id.clone());
+                    repaired.extend(messages.next());
+                }
+                for call_id in call_ids.into_iter().filter(|id| !answered.contains(id)) {
+                    repaired.push(ChatMessage::Tool {
+                        tool_call_id: call_id,
+                        content: UNANSWERED_TOOL_CALL_RESULT.to_owned(),
+                    });
+                }
+            }
+            // A result that is not in the block directly after its call.
+            ChatMessage::Tool { content, .. } => repaired.push(ChatMessage::User(content)),
+            other => repaired.push(other),
+        }
+    }
+    repaired
 }
 
 /// Plans a passive prompt suggestion turn: a one-shot, read-only request
