@@ -2575,6 +2575,22 @@ impl LLMPreferences {
         self.profile_local_models.get(profile_key)
     }
 
+    /// IDs of the agent models the Local AI settings define for `profile_key`. Empty when none
+    /// are configured, in which case the picker shows its built-in `auto` entry.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn local_agent_model_ids(&self, profile_key: &str) -> Vec<String> {
+        self.local_models_for_profile_key(profile_key)
+            .map(|models| {
+                models
+                    .agent_mode
+                    .choices
+                    .iter()
+                    .map(|info| info.id.as_str().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn rebuild_profile_local_models(&mut self, app: &AppContext) {
         let Some(config) = self.last_local_multi_agent_config.as_ref() else {

@@ -15,7 +15,7 @@ known to be incomplete, the text says so and links the tracking issue.
 
 | | Single-shot features | Warp Agent conversations | Bundled local service |
 |---|---|---|---|
-| What it powers | Natural-language to command, workflow metadata, command prediction | Multi-step agent conversations with tool use, and passive suggestions | Local command autocomplete (off by default), model discovery and the *Test* button in Agent Profiles, and a stand-in for the Warp server URL |
+| What it powers | Natural-language to command, workflow metadata, command prediction | Multi-step agent conversations with tool use, and passive suggestions (also served by the Local AI endpoint, see below) | Local command autocomplete (off by default), model discovery and the *Test* button in Agent Profiles, and a stand-in for the Warp server URL |
 | Where the code runs | In the app: `LocalOpenAIClient` (`app/src/ai/local_openai.rs`) | In the app: the `local_agent` crate (`crates/local_agent`), chosen by `app/src/ai/agent/api/local_route.rs` | A bundled child process, `warp-local-multi-agent` (`crates/local_multi_agent_service`), started by `app/src/local_multi_agent` when the app starts. It listens on `127.0.0.1:8787` by default |
 | Where you configure it | **Settings → Local AI**, or `[agents.local_openai]` in `settings.toml` | **Settings → Agents → Warp Agent → Custom Inference → Add custom endpoint** (base URL, API key, model names), when the workspace policy allows it | **Settings → Agents → Agent Profiles**, section *LOCAL INFERENCE* (API key, *OpenAI Base URL*, model aliases, *Autocomplete* switch) |
 | Providers | OpenAI-compatible Chat Completions, or OpenCode | Custom endpoints that use the OpenAI Chat Completions schema | OpenAI-compatible Chat Completions |
@@ -25,11 +25,20 @@ known to be incomplete, the text says so and links the tracking issue.
 > enabled only while `agents.local_openai.enabled` is on: `is_any_ai_enabled`
 > (`app/src/settings/ai.rs`) returns that value, and the AI surfaces check it.
 > While it is off, the *LOCAL INFERENCE* fields in Agent Profiles are disabled
-> too. Turn it on even if you only want the Warp Agent. The provider fields of
-> the Local AI page matter only for the single-shot features.
+> too. Turn it on even if you only want the Warp Agent.
 
-Apart from that switch, changing one of these settings does not change the
-other two.
+**The Local AI endpoint is also the default for Warp Agent conversations.** When
+*Use Local AI provider* is on and the provider is an OpenAI-compatible endpoint,
+`app/src/ai/agent/api.rs` adds that endpoint (base URL, API key, *Use the
+Responses API*) to the request's custom endpoints, after any you added under
+*Custom Inference*. Its models are the names the model picker offers from the
+local-inference settings (a model list, aliases, or models discovered from the
+endpoint). When there are none, the picker's built-in `auto` entries use the
+**Command Model**. A model you configured under *Custom
+Inference* wins when both define the same name. The OpenCode provider is not
+used for agent conversations.
+
+Apart from that, changing one of these settings does not change the others.
 
 ## Single-shot features: Local AI settings
 

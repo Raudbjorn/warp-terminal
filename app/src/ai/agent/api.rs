@@ -419,6 +419,30 @@ impl RequestParams {
             &inference_profile_key,
             is_custom_inference_enabled,
         );
+        // In local-only mode the local agent loop is the only way to serve a request, and it only
+        // serves models listed here. Expose the Local AI endpoint as one so that configuring
+        // `[agents.local_openai]` is enough to chat with the agent.
+        #[cfg(not(target_family = "wasm"))]
+        let custom_model_providers = {
+            let local_openai = AISettings::as_ref(app).local_openai_settings();
+            let local_model_ids =
+                LLMPreferences::as_ref(app).local_agent_model_ids(&inference_profile_key);
+            let provider = (ChannelState::is_local_only()
+                && local_openai.enabled
+                && local_openai.provider_kind
+                    == crate::settings::LocalProviderKind::OpenAICompatible)
+                .then(|| {
+                    local_route::local_openai_provider(&local_route::LocalOpenAiEndpoint {
+                        base_url: &local_openai.base_url,
+                        api_key: &local_openai.api_key,
+                        use_responses_api: local_openai.use_responses_api,
+                        fallback_model: &local_openai.command_model,
+                        model_names: &local_model_ids,
+                    })
+                })
+                .flatten();
+            local_route::with_local_openai_provider(custom_model_providers, provider)
+        };
         let custom_model_routers = FeatureFlag::CustomModelRouters.is_enabled().then(|| {
             LLMPreferences::as_ref(app).custom_model_routers_for_request(
                 &request_input.model_id,

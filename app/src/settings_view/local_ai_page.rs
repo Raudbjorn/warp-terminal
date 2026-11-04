@@ -652,7 +652,7 @@ impl SettingsWidget for LocalAIProviderWidget {
             .with_spacing(16.)
             .with_child(Self::render_description(
                 appearance,
-                "Use a local or private AI provider for command generation, workflow metadata, and command prediction. Local AI does not use Warp credits, account state, or workspace policy.",
+                "Use a local or private AI provider for agent chat, command generation, workflow metadata, and command prediction. Local AI does not use Warp credits, account state, or workspace policy.",
             ))
             .with_child(self.render_toggle(view, appearance, app))
             .with_child(Self::render_provider_selector(view, appearance, app));

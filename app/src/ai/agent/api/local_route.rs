@@ -163,6 +163,90 @@ fn is_supported_input(input_type: &api::request::input::Type) -> bool {
     }
 }
 
+/// Model IDs the model picker falls back to when no local model names are configured. The
+/// request carries the picker's ID as the selected base model, so each must resolve to a real
+/// model on the endpoint or the request is blocked.
+const FALLBACK_PICKER_MODEL_IDS: [&str; 4] =
+    ["auto", "auto-coding", "auto-efficient", "cli-agent-auto"];
+
+/// The `[agents.local_openai]` settings an agent request needs, copied out of `AISettings`.
+pub(crate) struct LocalOpenAiEndpoint<'a> {
+    pub base_url: &'a str,
+    pub api_key: &'a str,
+    pub use_responses_api: bool,
+    /// The configured command model; the model used when no agent model names are configured.
+    pub fallback_model: &'a str,
+    /// Model names the picker offers (their IDs are the names themselves).
+    pub model_names: &'a [String],
+}
+
+/// Builds the custom endpoint provider that makes the Local AI settings usable for agent chat.
+///
+/// The local agent loop only serves models listed in `custom_model_providers`, so without this
+/// a user who configured Local AI would see every agent request blocked. Each model name maps to
+/// itself; the picker's built-in `auto*` IDs map to the first configured name, or to the command
+/// model when none is configured. Returns `None` when there is no endpoint or no model to call.
+pub(crate) fn local_openai_provider(
+    endpoint: &LocalOpenAiEndpoint<'_>,
+) -> Option<CustomModelProvider> {
+    let base_url = endpoint.base_url.trim();
+    if base_url.is_empty() {
+        return None;
+    }
+
+    let mut names: Vec<&str> = Vec::new();
+    for name in endpoint.model_names.iter().map(|name| name.trim()) {
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let default_model = names
+        .first()
+        .copied()
+        .unwrap_or_else(|| endpoint.fallback_model.trim());
+    if default_model.is_empty() {
+        return None;
+    }
+
+    let model = |config_key: &str, slug: &str| CustomModel {
+        slug: slug.to_owned(),
+        config_key: config_key.to_owned(),
+        reasoning_effort: String::new(),
+    };
+    let mut models: Vec<CustomModel> = names.iter().map(|name| model(name, name)).collect();
+    for id in FALLBACK_PICKER_MODEL_IDS {
+        if !names.contains(&id) {
+            models.push(model(id, default_model));
+        }
+    }
+
+    let schema = if endpoint.use_responses_api {
+        CustomEndpointSchema::OpenaiResponses
+    } else {
+        CustomEndpointSchema::OpenaiChatCompletions
+    };
+    Some(CustomModelProvider {
+        base_url: base_url.to_owned(),
+        api_key: endpoint.api_key.to_owned(),
+        schema: schema as i32,
+        models,
+    })
+}
+
+/// Adds `provider` after the user's own custom endpoints, so a model the user configured by hand
+/// is matched first.
+pub(crate) fn with_local_openai_provider(
+    existing: Option<api::request::settings::CustomModelProviders>,
+    provider: Option<CustomModelProvider>,
+) -> Option<api::request::settings::CustomModelProviders> {
+    let Some(provider) = provider else {
+        return existing;
+    };
+    let mut merged = existing.unwrap_or_default();
+    merged.providers.push(provider);
+    Some(merged)
+}
+
 #[cfg(test)]
 #[path = "local_route_tests.rs"]
 mod tests;

@@ -363,3 +363,102 @@ fn resuming_an_interrupted_request_is_blocked_with_a_specific_reason() {
         "{reason}"
     );
 }
+
+fn local_endpoint<'a>(
+    fallback_model: &'a str,
+    model_names: &'a [String],
+) -> LocalOpenAiEndpoint<'a> {
+    LocalOpenAiEndpoint {
+        base_url: "https://api.minimax.io/v1",
+        api_key: "sk-local",
+        use_responses_api: false,
+        fallback_model,
+        model_names,
+    }
+}
+
+fn route_for(model: &str, provider: Option<CustomModelProvider>) -> Option<LocalRoute> {
+    let providers = with_local_openai_provider(None, provider);
+    resolve_local_route(&request_for_model(model, providers, user_query_input()))
+}
+
+#[test]
+fn local_openai_picker_default_routes_to_the_command_model_when_no_models_are_listed() {
+    // The picker shows its built-in `auto` entry when `[agents.local_openai]` lists no models.
+    for picker_id in ["auto", "auto-coding", "auto-efficient", "cli-agent-auto"] {
+        let route = route_for(
+            picker_id,
+            local_openai_provider(&local_endpoint("MiniMax-M3.1-Flash", &[])),
+        )
+        .unwrap_or_else(|| panic!("{picker_id} should route locally"));
+        assert_eq!(route.endpoint.model_slug, "MiniMax-M3.1-Flash");
+        assert_eq!(route.endpoint.base_url, "https://api.minimax.io/v1");
+        assert_eq!(route.endpoint.api_key, "sk-local");
+        assert_eq!(
+            route.endpoint.schema,
+            local_agent::EndpointSchema::ChatCompletions
+        );
+    }
+}
+
+#[test]
+fn local_openai_named_models_route_to_themselves_and_auto_to_the_first() {
+    let names = vec![
+        "model-a".to_owned(),
+        " model-b ".to_owned(),
+        "model-a".to_owned(),
+    ];
+    let provider = || local_openai_provider(&local_endpoint("ignored-command-model", &names));
+
+    assert_eq!(
+        route_for("model-b", provider())
+            .unwrap()
+            .endpoint
+            .model_slug,
+        "model-b"
+    );
+    assert_eq!(
+        route_for("model-a", provider())
+            .unwrap()
+            .endpoint
+            .model_slug,
+        "model-a"
+    );
+    assert_eq!(
+        route_for("auto", provider()).unwrap().endpoint.model_slug,
+        "model-a"
+    );
+    assert!(route_for("some-other-model", provider()).is_none());
+}
+
+#[test]
+fn local_openai_responses_toggle_selects_the_responses_schema() {
+    let mut endpoint = local_endpoint("m", &[]);
+    endpoint.use_responses_api = true;
+    let route = route_for("auto", local_openai_provider(&endpoint)).unwrap();
+    assert_eq!(
+        route.endpoint.schema,
+        local_agent::EndpointSchema::Responses
+    );
+}
+
+#[test]
+fn local_openai_provider_requires_an_endpoint_and_a_model() {
+    let mut no_url = local_endpoint("m", &[]);
+    no_url.base_url = "  ";
+    assert!(local_openai_provider(&no_url).is_none());
+    assert!(local_openai_provider(&local_endpoint("  ", &[])).is_none());
+}
+
+#[test]
+fn local_openai_provider_is_matched_after_the_users_own_endpoints() {
+    let merged = with_local_openai_provider(
+        Some(custom_providers()),
+        local_openai_provider(&local_endpoint("fallback", &["cfg-123".to_owned()])),
+    );
+    let route = resolve_local_route(&request_for_model("cfg-123", merged, user_query_input()))
+        .expect("should route");
+    // `cfg-123` exists on both; the user's hand-configured endpoint wins.
+    assert_eq!(route.endpoint.base_url, "https://llm.example.com/v1");
+    assert_eq!(route.endpoint.model_slug, "llama-3.3-70b");
+}
