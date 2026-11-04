@@ -155,9 +155,11 @@ fn test_non_ai_commands_remain_active_when_ai_is_disabled() {
         let slash_command_data_source =
             input.read(&app, |input, _| input.slash_command_data_source.clone());
 
-        // Disable AI globally.
+        // Disable AI globally. In local-only mode `is_any_ai_enabled` follows the local provider
+        // switch instead, so turn that off too.
         AISettings::handle(&app).update(&mut app, |settings, ctx| {
             report_if_error!(settings.is_any_ai_enabled.set_value(false, ctx));
+            report_if_error!(settings.local_openai_enabled.set_value(false, ctx));
         });
 
         slash_command_data_source.read(&app, |data_source, _| {

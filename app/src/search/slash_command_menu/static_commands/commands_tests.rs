@@ -570,3 +570,13 @@ fn theme_command_is_registered_only_for_tui_mode() {
             .all(|command| command.kind != SlashCommandKind::Theme)
     );
 }
+
+/// `/feedback` opens an external form and its handler refuses to run in local-only mode, so the
+/// menu must not offer it there. Holds in both modes; it bites under `WARP_TEST_LOCAL_ONLY=1`.
+#[test]
+fn feedback_command_is_listed_only_when_online_services_are_enabled() {
+    let listed = all_commands(settings::SettingsMode::Gui)
+        .iter()
+        .any(|command| command.name == FEEDBACK.name);
+    assert_eq!(listed, !ChannelState::is_local_only());
+}

@@ -75,9 +75,12 @@ use crate::{AgentNotificationsModel, experiments};
 /// Initializes all of the necessary models to use a terminal view.
 pub fn initialize_app_for_terminal_view(app: &mut App) {
     // `WARP_TEST_LOCAL_ONLY=1` runs the terminal tests the way the OSS build runs: in local-only
-    // mode, where the online-services-only feature flags are forced off.
+    // mode: the online-services-only feature flags are forced off and every
+    // `ChannelState::is_local_only()` guard fires.
     if std::env::var_os("WARP_TEST_LOCAL_ONLY").is_some() {
-        network_policy::set_services_mode(network_policy::ServicesMode::LocalOnly);
+        warp_core::channel::ChannelState::set_services_mode_for_test(
+            network_policy::ServicesMode::LocalOnly,
+        );
     }
     initialize_history_persistence_for_tests(app);
 

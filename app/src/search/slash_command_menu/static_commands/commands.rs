@@ -968,7 +968,6 @@ fn all_commands_for_all_surfaces() -> Vec<StaticCommand> {
         AUTO_APPROVE,
         COST,
         EXIT,
-        FEEDBACK.clone(),
         INDEX,
         INIT,
         API_KEYS,
@@ -1002,6 +1001,12 @@ fn all_commands_for_all_surfaces() -> Vec<StaticCommand> {
         VIEW_LOGS,
         VOICE,
     ];
+
+    // `/feedback` opens an external form; the handler refuses it in local-only mode, so listing
+    // it there would show a command that silently does nothing.
+    if online_services_enabled {
+        commands.push(FEEDBACK.clone());
+    }
 
     if FeatureFlag::LocalDockerSandbox.is_enabled() {
         commands.push(CREATE_DOCKER_SANDBOX);

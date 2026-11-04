@@ -470,9 +470,6 @@ impl Input {
                 ctx.dispatch_typed_action(&TerminalAction::OpenAddRulePane);
             }
             SlashCommandKind::Agent | SlashCommandKind::New => {
-                if ChannelState::is_local_only() {
-                    return false;
-                }
                 // Without this, a fast `/agent` right after an ambient tombstone renders (before
                 // its async task fetch resolves) would fall through to `EnterAgentView` below and
                 // start a local conversation instead of the retained cloud one.

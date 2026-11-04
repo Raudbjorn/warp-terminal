@@ -188,6 +188,15 @@ impl ChannelState {
         Self::services_mode() == ServicesMode::LocalOnly
     }
 
+    /// Sets the services mode in both places that record it: this channel state (read by
+    /// [`Self::is_local_only`]) and `network_policy` (read by feature-flag forcing). Setting only
+    /// one leaves the process in a mode no real build runs in.
+    #[cfg(feature = "test-util")]
+    pub fn set_services_mode_for_test(mode: ServicesMode) {
+        network_policy::set_services_mode(mode);
+        CHANNEL_STATE.lock().config.services_mode = mode;
+    }
+
     pub fn ensure_online_services_enabled(service_name: &str) -> anyhow::Result<()> {
         if Self::is_local_only() {
             bail!("{service_name} are disabled in local-only services mode");

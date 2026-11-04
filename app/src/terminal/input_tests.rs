@@ -527,9 +527,12 @@ fn renders_fixed_prompt_chip_command_without_interpolation() {
 
 pub fn initialize_app(app: &mut App) {
     // `WARP_TEST_LOCAL_ONLY=1` runs the terminal tests the way the OSS build runs: in local-only
-    // mode, where the online-services-only feature flags are forced off.
+    // mode: the online-services-only feature flags are forced off and every
+    // `ChannelState::is_local_only()` guard fires.
     if std::env::var_os("WARP_TEST_LOCAL_ONLY").is_some() {
-        network_policy::set_services_mode(network_policy::ServicesMode::LocalOnly);
+        warp_core::channel::ChannelState::set_services_mode_for_test(
+            network_policy::ServicesMode::LocalOnly,
+        );
     }
     initialize_settings_for_tests(app);
 
@@ -543,6 +546,12 @@ pub fn initialize_app(app: &mut App) {
             .ai_autodetection_enabled_internal
             .set_value(true, ctx)
             .unwrap();
+        // In local-only mode `is_any_ai_enabled` is just the local provider switch, so the lane
+        // models a user who has turned Local AI on; otherwise every AI-gated slash command takes
+        // the "requires AI to be enabled" path and the lane tests nothing about them.
+        if std::env::var_os("WARP_TEST_LOCAL_ONLY").is_some() {
+            settings.local_openai_enabled.set_value(true, ctx).unwrap();
+        }
     });
 
     // Make sure we set up all necessary custom action bindings.
