@@ -2250,6 +2250,27 @@ mod reasoning {
     }
 
     #[test]
+    fn a_replay_item_backfilled_with_no_summary_still_reaches_the_next_transcript() {
+        // TextDelta, ReplayItem, Done: no reasoning message exists to join, so
+        // the carrier lands after the output and must still be adopted by it.
+        let messages = persisted_messages(vec![
+            AgentEvent::TextDelta("All done.".to_string()),
+            AgentEvent::ReplayItem(replay_item()),
+            AgentEvent::Done,
+        ]);
+
+        let transcript = transcript_after(messages, user_query_input("thanks"), &route());
+        assert_eq!(
+            assistants(&transcript),
+            vec![&ChatMessage::Assistant {
+                text: "All done.".to_string(),
+                tool_calls: vec![],
+                replay_items: vec![replay_item()],
+            }]
+        );
+    }
+
+    #[test]
     fn several_reasoning_items_keep_stream_order() {
         let messages = persisted_messages(vec![
             AgentEvent::ReasoningDelta("first".to_string()),

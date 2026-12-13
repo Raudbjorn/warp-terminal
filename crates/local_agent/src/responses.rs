@@ -58,8 +58,16 @@ fn run_turn_with_policy(
                         // Release the failed attempt's connection before waiting.
                         drop(events);
                         let delay = policy.backoff(attempt);
+                        // An error status carries the provider's response body,
+                        // which can echo prompt fragments; only the status is logged.
+                        let reason = match &err {
+                            LocalAgentError::ErrorStatus { status, .. } => {
+                                format!("HTTP status {status}")
+                            }
+                            other => other.to_string(),
+                        };
                         log::warn!(
-                            "Responses request failed on attempt {attempt}/{}, retrying in {delay:?}: {err}",
+                            "Responses request failed on attempt {attempt}/{}, retrying in {delay:?}: {reason}",
                             policy.max_attempts
                         );
                         async_io::Timer::after(delay).await;

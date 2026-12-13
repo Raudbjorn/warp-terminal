@@ -561,7 +561,18 @@ fn append_history_message(
             if let Some(item) =
                 decode_replay_item(message, state.config_key, state.model_fingerprint)
             {
-                state.pending_replay_items.push(item);
+                // Nothing separates a reasoning message from the assistant
+                // message right before it except the same turn (a new turn
+                // starts with a user query or a tool result), so a replay
+                // item backfilled after the output belongs to that message.
+                match transcript.last_mut() {
+                    Some(local_agent::ChatMessage::Assistant { replay_items, .. })
+                        if state.pending_replay_items.is_empty() =>
+                    {
+                        replay_items.push(item);
+                    }
+                    _ => state.pending_replay_items.push(item),
+                }
             }
         }
         Some(Message::ToolCall(tool_call)) => {
