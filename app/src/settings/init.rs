@@ -88,6 +88,9 @@ pub fn register_all_settings(ctx: &mut AppContext) {
     WarpifySettings::register(ctx);
     AltScreenReporting::register(ctx);
     UndoCloseSettings::register(ctx);
+    // oh-my-warp: warpkeep + plugin host toggles. Always register — these are
+    // the runtime source of truth for the omw overlay (see app/src/omw).
+    crate::omw::OmwSettings::register(ctx);
     SshSettings::register(ctx);
     VimBannerSettings::register(ctx);
     SharedSessionSettings::register(ctx);

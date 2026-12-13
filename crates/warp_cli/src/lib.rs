@@ -430,7 +430,10 @@ const LOCAL_ONLY_DISABLED_SUBCOMMANDS: &[&str] = &[
     "agent",
     "environment",
     "run",
-    "task",
+    // NOTE: `"task"` is an alias of `Run` (see `#[command(subcommand, alias = "task")]`
+    // on the `Run` variant below). It is hidden via `run` and is not a registered
+    // subcommand name, so it MUST NOT appear in this list — clap's `mut_subcommand`
+    // panics on unknown names, and the OSS / local channel iterates this list at startup.
     "model",
     "login",
     "logout",
@@ -442,14 +445,13 @@ const LOCAL_ONLY_DISABLED_SUBCOMMANDS: &[&str] = &[
     "federate",
     "harness-support",
     "artifact",
-    "task",
 ];
-
 const LOCAL_ONLY_HIDDEN_SUBCOMMANDS: &[&str] = &[
     "agent",
     "environment",
     "run",
-    "task",
+    // See comment in `LOCAL_ONLY_DISABLED_SUBCOMMANDS` — `task` is an alias of
+    // `Run`, not a registered subcommand name.
     "model",
     "login",
     "logout",

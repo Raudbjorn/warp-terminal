@@ -11,6 +11,7 @@ use warp_core::context_flag::ContextFlag;
 use warp_core::features::FeatureFlag;
 use warp_core::ui::theme::color::internal_colors;
 use warp_core::ui::theme::WarpTheme;
+use warp_core::ui::theme::Fill;
 use warpui::elements::{
     Align, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
     Empty, Expanded, Flex, Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle,
@@ -225,6 +226,10 @@ impl PrivacyPageView {
     fn build_page() -> PageType<Self> {
         let mut widgets: Vec<Box<dyn SettingsWidget<View = Self>>> = vec![
             Box::new(SecretRedactionWidget::default()),
+            // oh-my-warp: always-on status panel for the telemetry + crash-reporting
+            // kill-switches (patches 0012, 0013). Renders even when the upstream toggles
+            // are hidden in the OSS build, so the user gets a clear "this is off" signal.
+            Box::new(OmwPrivacyNoticeWidget::default()),
             Box::new(AppAnalyticsWidget::default()),
             Box::new(CrashReportsWidget::default()),
             Box::new(CloudConversationStorageWidget::default()),
@@ -1361,6 +1366,115 @@ impl SettingsWidget for SecretRedactionWidget {
 
         Container::new(column.finish())
             .with_padding_top(PAGE_PADDING)
+            .finish()
+    }
+}
+
+// oh-my-warp: read-only "Network & telemetry" status panel. The two upstream
+// telemetry/crash-reporting widgets gate on `is_telemetry_available` and are
+// hidden in the OSS / local-only build, so users get no signal that the
+// patches/0012 + 0013 egress kill-switches are active. This widget fills the
+// gap with a static, always-on status row that names the two disabled
+// transports and the patches that disable them.
+#[derive(Default)]
+struct OmwPrivacyNoticeWidget {}
+
+impl OmwPrivacyNoticeWidget {
+    fn render_status_row(
+        &self,
+        appearance: &Appearance,
+        title: &'static str,
+        description: &'static str,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        // `ColorU` is the value type the icon / text color setters expect.
+        let success_color: pathfinder_color::ColorU = theme.ansi_fg_green();
+        let success_fill: warp_core::ui::theme::Fill = Fill::Solid(success_color);
+        let description_color: pathfinder_color::ColorU =
+            description_text_color(theme).into_solid();
+
+        let title_text = Text::new_inline(title, appearance.ui_font_family(), FONT_SIZE)
+            .with_color(success_color)
+            .with_style(warpui::fonts::Properties::default().weight(Weight::Semibold))
+            .with_selectable(false)
+            .finish();
+        let check = Icon::Check.to_warpui_icon(success_fill).finish();
+
+        let title_row = Container::new(
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(check)
+                .with_child(
+                    Container::new(title_text)
+                        .with_padding_left(6.)
+                        .finish(),
+                )
+                .finish(),
+        )
+        .with_margin_bottom(2.)
+        .finish();
+
+        let description_text = Text::new_inline(description, appearance.ui_font_family(), FONT_SIZE)
+            .with_color(description_color)
+            .with_selectable(false)
+            .finish();
+        let description_row = Container::new(description_text)
+            .with_padding_left(18.) // 6 (icon gutter) + 12 (visual indent under the title)
+            .with_margin_bottom(styles::DESCRIPTION_LINE_MARGIN_BOTTOM)
+            .finish();
+
+        Flex::column()
+            .with_child(title_row)
+            .with_child(description_row)
+            .finish()
+    }
+}
+
+impl SettingsWidget for OmwPrivacyNoticeWidget {
+    type View = PrivacyPageView;
+
+    fn search_terms(&self) -> &str {
+        // Search hits: anyone typing "telemetry" or "crash" or "privacy" or
+        // "oh-my-warp" should land on this panel. Mirrors the search terms of
+        // the two upstream widgets so it never loses to them.
+        "telemetry crash reports stability data collection oh-my-warp local-only"
+    }
+
+    fn should_render(&self, _app: &AppContext) -> bool {
+        // The widget is the source of truth for "telemetry / crash reporting
+        // are off in this build" — render it unconditionally, even when the
+        // upstream toggles are present, so the user always sees the omw state.
+        true
+    }
+
+    fn render(
+        &self,
+        _view: &Self::View,
+        appearance: &Appearance,
+        _app: &AppContext,
+    ) -> Box<dyn Element> {
+        Flex::column()
+            .with_child(render_sub_header(
+                appearance,
+                "Network & telemetry",
+                Some(LocalOnlyIconState::Hidden),
+            ))
+            .with_child(
+                self.render_status_row(
+                    appearance,
+                    "RudderStack telemetry: disabled",
+                    "Telemetry events are queued in-process and on disk but \
+                     never transmitted. See patches/0012 in this fork's overlay.",
+                ),
+            )
+            .with_child(
+                self.render_status_row(
+                    appearance,
+                    "Sentry crash reports: disabled",
+                    "Crash reports and minidumps are dropped at the Sentry \
+                     client boundary. See patches/0013 in this fork's overlay.",
+                ),
+            )
             .finish()
     }
 }

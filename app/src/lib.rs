@@ -52,6 +52,9 @@ mod modal;
 mod network;
 mod notebooks;
 mod notification;
+// oh-my-warp: settings + helpers for the omw overlay (warpkeep, plugin host, etc.).
+// See app/src/omw/mod.rs.
+mod omw;
 mod palette;
 mod persistence;
 mod platform;
