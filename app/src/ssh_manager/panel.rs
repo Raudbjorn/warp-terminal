@@ -330,13 +330,7 @@ impl SshProfilesPanelView {
         ctx: &mut ViewContext<Self>,
     ) -> Result<Uuid, String> {
         let profiles = Self::profiles(ctx);
-        let mut profile = destination.to_profile();
-        let taken = |name: &str| profiles.iter().any(|other| other.name == name);
-        let mut suffix = 2;
-        while taken(&profile.name) {
-            profile.name = format!("{}-{suffix}", destination.host);
-            suffix += 1;
-        }
+        let profile = destination.to_new_profile(&profiles)?;
         if let Err(err) = config_file::upsert_profile(&profile) {
             log::error!("Failed to save SSH profile to ~/.ssh/config: {err:#}");
             return Err(format!("Could not write ~/.ssh/config: {err:#}"));

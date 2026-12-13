@@ -480,6 +480,34 @@ impl TerminalView {
             .filter(|path| path.exists())
     }
 
+    /// A discovery socket identifies the original host, not necessarily the destination currently
+    /// receiving PTY input. Uninstrumented nested SSH cannot be identified while a program runs.
+    fn ssh_clipboard_control_path(&self, app: &AppContext) -> Option<PathBuf> {
+        let connection = self.ssh_profile.connection.as_ref()?;
+        let remote_session_id = connection.remote_session_id?;
+        if self.active_block_session_id() != Some(remote_session_id)
+            || self
+                .model
+                .lock()
+                .block_list()
+                .active_block()
+                .is_active_and_long_running()
+        {
+            return None;
+        }
+        self.ssh_upload_control_path(app)
+    }
+
+    fn can_paste_uploaded_ssh_image(
+        &self,
+        launch_generation: u64,
+        control_path: &std::path::Path,
+        app: &AppContext,
+    ) -> bool {
+        self.ssh_profile.launch_generation == launch_generation
+            && self.ssh_clipboard_control_path(app).as_deref() == Some(control_path)
+    }
+
     /// Sends a clipboard image to the remote host of a connected SSH manager session and pastes its
     /// remote path, since programs on the remote host can't read the local clipboard. Returns
     /// whether the paste was handled.
@@ -488,9 +516,6 @@ impl TerminalView {
         clipboard_content: &ClipboardContent,
         ctx: &mut ViewContext<Self>,
     ) -> bool {
-        let Some(control_path) = self.ssh_upload_control_path(ctx) else {
-            return false;
-        };
         // Text copied from apps like spreadsheets often carries an image rendition too.
         if !clipboard_content.plain_text.is_empty() || clipboard_content.paths.is_some() {
             return false;
@@ -501,6 +526,23 @@ impl TerminalView {
             .and_then(|images| images.first())
         else {
             return false;
+        };
+        if !self
+            .ssh_profile
+            .connection
+            .as_ref()
+            .is_some_and(|connection| !connection.disconnected)
+        {
+            return false;
+        }
+        let Some(control_path) = self.ssh_clipboard_control_path(ctx) else {
+            // Consume image-only pastes rather than falling back to a local-file path or uploading
+            // sensitive clipboard bytes through the original host's stale-for-this-PTY socket.
+            self.show_error_toast(
+                "Image upload is unavailable here: Warp cannot verify the active SSH destination. Return to the original remote shell prompt.".to_string(),
+                ctx,
+            );
+            return true;
         };
         if image.data.len() > MAX_UPLOAD_BYTES {
             self.show_error_toast(
@@ -517,11 +559,12 @@ impl TerminalView {
         let data = image.data.clone();
         let path_to_paste = remote_path.clone();
         let uploaded_through = control_path.clone();
+        let launch_generation = self.ssh_profile.launch_generation;
         ctx.spawn(
             upload(control_path, data, remote_path),
             move |me, result, ctx| match result {
-                Ok(()) if me.ssh_upload_control_path(ctx) != Some(uploaded_through.clone()) => {
-                    log::info!("Not pasting the uploaded image path: the SSH connection ended");
+                Ok(()) if !me.can_paste_uploaded_ssh_image(launch_generation, &uploaded_through, ctx) => {
+                    log::info!("Not pasting the uploaded image path: the active SSH destination can no longer be verified");
                 }
                 Ok(()) => {
                     let text = if me.model.lock().needs_bracketed_paste() {

@@ -430,14 +430,7 @@ impl SshProfileModalView {
     }
 
     fn jump_host_from_profile(profile: &SshHostProfile) -> SshJumpHost {
-        SshJumpHost {
-            source_profile_id: Some(profile.id),
-            host: profile.name.clone(),
-            user: profile.user.clone(),
-            port: profile.port,
-            port_is_explicit: profile.port_is_explicit,
-            identity_file: profile.identity_file.clone(),
-        }
+        SshJumpHost::from_profile(profile)
     }
 
     fn jump_host_candidate_profiles(&self) -> Vec<&SshHostProfile> {

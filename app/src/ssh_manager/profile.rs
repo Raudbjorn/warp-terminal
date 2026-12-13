@@ -24,6 +24,18 @@ pub struct SshJumpHost {
 impl settings_value::SettingsValue for SshJumpHost {}
 
 impl SshJumpHost {
+    /// A linked hop inherits connection options from the source alias on every connection.
+    pub fn from_profile(profile: &SshHostProfile) -> Self {
+        Self {
+            source_profile_id: Some(profile.id),
+            host: profile.name.clone(),
+            user: None,
+            port: default_ssh_port(),
+            port_is_explicit: false,
+            identity_file: None,
+        }
+    }
+
     pub fn target(&self) -> String {
         let mut target = ssh_target(&self.user, &self.host, self.port, true);
         if self.port_is_explicit && self.port == default_ssh_port() {
@@ -383,6 +395,17 @@ impl QuickConnectDestination {
             port,
             port_is_explicit,
         })
+    }
+
+    /// A different saved alias would lose the typed alias's inherited OpenSSH options.
+    pub fn to_new_profile(&self, profiles: &[SshHostProfile]) -> Result<SshHostProfile, String> {
+        if profiles.iter().any(|profile| profile.name == self.host) {
+            return Err(format!(
+                "An SSH profile named `{}` already exists. Edit it, or use Quick Connect to keep its SSH configuration.",
+                self.host
+            ));
+        }
+        Ok(self.to_profile())
     }
 
     pub fn to_profile(&self) -> SshHostProfile {

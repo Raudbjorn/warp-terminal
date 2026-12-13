@@ -614,3 +614,37 @@ fn saved_jump_aliases_preserve_inherited_and_explicit_default_ports() {
     assert!(proxy_command_value(&profile.to_saved_ssh_command()).contains("[%%h]:%%p"));
     assert!(!proxy_command_value(&profile.to_saved_ssh_command()).contains("-W gateway:22"));
 }
+
+#[test]
+fn colliding_quick_connect_alias_is_rejected_without_losing_inherited_options() {
+    let existing = [SshHostProfile::new("box".into(), "other.example".into())];
+    let destination = QuickConnectDestination::parse("root@box:2222").unwrap();
+    let error = destination.to_new_profile(&existing).unwrap_err();
+    assert!(error.contains("already exists"));
+    assert!(error.contains("Quick Connect"));
+    let profile = destination.to_new_profile(&[]).unwrap();
+    assert_eq!(profile.name, "box");
+    assert_eq!(profile.user.as_deref(), Some("root"));
+    assert_eq!(profile.port, 2222);
+    assert!(!profile.host_is_explicit);
+}
+
+#[test]
+fn linked_jump_uses_only_alias_and_inherits_its_live_connection_options() {
+    let mut source = SshHostProfile::new("gateway".into(), "old.example".into());
+    source.user = Some("old-user".into());
+    source.port = 2222;
+    source.identity_file = Some("old-key".into());
+    let jump = SshJumpHost::from_profile(&source);
+    assert_eq!(jump.source_profile_id, Some(source.id));
+    assert_eq!(jump.target(), "gateway");
+    assert_eq!(jump.user, None);
+    assert!(!jump.port_is_explicit);
+    assert_eq!(jump.identity_file, None);
+    let mut destination = SshHostProfile::new("work".into(), "host".into());
+    destination.jump_hosts.push(jump);
+    assert_eq!(
+        destination.to_saved_ssh_command(),
+        "command ssh -p 22 -J gateway -- work"
+    );
+}

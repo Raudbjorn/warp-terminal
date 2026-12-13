@@ -1094,3 +1094,41 @@ fn proxy_jump_retains_an_explicit_default_port() {
     assert!(read(&path).contains("ProxyJump gateway:22,relay"));
     assert_eq!(load_profiles_at(&path).unwrap(), vec![profile]);
 }
+
+#[test]
+fn quick_connect_save_rejects_a_collision_with_alias_scoped_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = "Host box\n    HostName server.example\n    User first\n    Port 2222\n    IdentityFile ~/.ssh/box\n    ProxyCommand jump %h %p\n";
+    let path = write_config(dir.path(), original);
+    let existing = load_profiles_at(&path).unwrap();
+    let destination =
+        crate::ssh_manager::profile::QuickConnectDestination::parse("second@box").unwrap();
+    assert!(destination.to_new_profile(&existing).is_err());
+    assert_eq!(read(&path), original);
+    assert_eq!(load_profiles_at(&path).unwrap(), existing);
+}
+
+#[test]
+fn loading_linked_jump_discards_stale_snapshots_and_tracks_source_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_id = Uuid::new_v4();
+    let text = format!(
+        "{WARP_ID_PREFIX} {source_id}\nHost gateway\n    HostName current.example\n    User current-user\n    Port 2200\n    IdentityFile current-key\n\n{WARP_JUMP_SOURCES_PREFIX} {source_id}\n{WARP_JUMP_IDENTITIES_PREFIX} old-key\nHost work\n    ProxyJump old-user@old.example:2222\n"
+    );
+    let path = write_config(dir.path(), &text);
+    let profiles = load_profiles_at(&path).unwrap();
+    let linked = &profiles[1].jump_hosts[0];
+    assert_eq!(linked, &SshJumpHost::from_profile(&profiles[0]));
+    assert!(
+        profiles[1]
+            .to_saved_ssh_command()
+            .contains("-J gateway -- work")
+    );
+    // An external alias edit retains the stable id and is reflected on the next config load.
+    fs::write(&path, text.replace("Host gateway", "Host renamed")).unwrap();
+    let updated = load_profiles_at(&path).unwrap();
+    assert_eq!(updated[1].jump_hosts[0].target(), "renamed");
+    upsert_profile_at(&path, &updated[1]).unwrap();
+    assert!(read(&path).contains("ProxyJump renamed\n"));
+    assert!(!read(&path).contains("old-key"));
+}

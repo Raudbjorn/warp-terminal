@@ -499,7 +499,7 @@ fn load_profiles_at(path: &Path) -> Result<Vec<SshHostProfile>> {
 
     let config = parse(&contents);
     let mut alias_ordinals: HashMap<&str, usize> = HashMap::new();
-    config
+    let mut profiles: Vec<SshHostProfile> = config
         .segments
         .iter()
         .filter_map(|segment| match segment {
@@ -511,7 +511,28 @@ fn load_profiles_at(path: &Path) -> Result<Vec<SshHostProfile>> {
             }
             _ => None,
         })
-        .collect()
+        .collect::<Result<_>>()?;
+    // Old manager versions copied endpoint options into linked hops. Resolve only unique ids;
+    // a duplicate id must not silently bind the route to an arbitrary source stanza.
+    let mut linked_sources: HashMap<Uuid, Option<SshJumpHost>> = HashMap::new();
+    for profile in &profiles {
+        linked_sources
+            .entry(profile.id)
+            .and_modify(|source| *source = None)
+            .or_insert_with(|| Some(SshJumpHost::from_profile(profile)));
+    }
+    for profile in &mut profiles {
+        for jump in &mut profile.jump_hosts {
+            if let Some(source) = jump
+                .source_profile_id
+                .and_then(|id| linked_sources.get(&id))
+                .and_then(Option::as_ref)
+            {
+                *jump = source.clone();
+            }
+        }
+    }
+    Ok(profiles)
 }
 
 /// Ids of the stanzas Warp wrote (those carrying `# warp-id:`); hand-written hosts are absent.
