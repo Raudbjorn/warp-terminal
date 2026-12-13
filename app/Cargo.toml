@@ -527,6 +527,7 @@ default = [
     "render_agent_mode_output_markdown",
     "agent_mode_primary_xml",
     "agent_mode_pre_plan_xml",
+    "suggested_agent_mode_workflows",
     "command_correction_key",
     "kitty_images",
     "grep_tool",
